@@ -14,7 +14,7 @@ from .shared import score_metrics
 from .lorenz96.run import path_metrics
 
 METHODS=('GSE-DisARM','NGC','GVAR','Linear-VAR')
-LABEL={'GSE-DisARM':'GSE-VAR','NGC':'NGC','GVAR':'GVAR','Linear-VAR':'Linear VAR'}
+LABEL={'GSE-DisARM':'提案手法','NGC':'NGC','GVAR':'GVAR','Linear-VAR':'Linear VAR'}
 COLORS=dict(zip(METHODS,['#087F8C','#B28C00','#D55E00','#777777']))
 
 
@@ -35,15 +35,15 @@ def save(fig,out,name):
 def favorita_path_diagram(data,output):
     """Write a vector diagram with signed medians from the saved coefficients."""
     positions={
-        'DAIRY':('dairy','乳製品',-4,2.2),
-        'BREAD/BAKERY':('bread','パン・ベーカリー',.3,3.2),
-        'DELI':('deli','デリ食品',.3,1.9),
-        'MEATS':('meat','肉類',.3,.6),
-        'SEAFOOD':('seafood','魚介',5,.6),
-        'FROZEN FOODS':('frozen','冷凍食品',-4,-1),
-        'LIQUOR,WINE,BEER':('liquor','酒類',.3,-1),
-        'BEVERAGES':('beverages','飲料',-4,-2.5),
-        'PREPARED FOODS':('prepared','調理済食品',5,-2.5)}
+        'DAIRY':('dairy','Dairy',-4,2.2),
+        'BREAD/BAKERY':('bread','Bread / bakery',.3,3.2),
+        'DELI':('deli','Deli',.3,1.9),
+        'MEATS':('meat','Meats',.3,.6),
+        'SEAFOOD':('seafood','Seafood',5,.6),
+        'FROZEN FOODS':('frozen','Frozen foods',-4,-1),
+        'LIQUOR,WINE,BEER':('liquor','Alcoholic drinks',.3,-1),
+        'BEVERAGES':('beverages','Beverages',-4,-2.5),
+        'PREPARED FOODS':('prepared','Prepared foods',5,-2.5)}
     routes={('DAIRY','BREAD/BAKERY'):('east','west','above'),
             ('DAIRY','DELI'):('east','west','below'),
             ('DAIRY','MEATS'):('south east','north west','below,sloped'),
@@ -72,7 +72,7 @@ def favorita_path_diagram(data,output):
         style='route,dashed,draw=gray' if mixed else 'route'
         color='gray' if mixed else 'violet!80!black'
         label=r'\('+f"{edge['coefficient_median']:+.3f}"+r'\)'
-        if edge['lag_days']!=1:label+='（'+str(edge['lag_days'])+'日前）'
+        if edge['lag_days']!=1:label+=' (lag '+str(edge['lag_days'])+')'
         lines.append(r'\draw['+style+'] ('+positions[source][0]+'.'+start+') -- node['+where+',font=\\footnotesize,fill=white,inner sep=1pt,text='+color+'] {'+label+'} ('+positions[target][0]+'.'+end+');')
     lines.append(r'\end{tikzpicture}')
     (output/'favorita_paths.tex').write_text('% !TeX root = ../main.tex\n'+'\n'.join(lines)+'\n',encoding='utf-8')
@@ -129,7 +129,7 @@ def render(project,archive=None,favorita=None,output=None,cmlp=None):
         fig,axes=plt.subplots(2,5,figsize=(12,4.8),layout='constrained')
         for row,length in enumerate((250,500)):
             matrices=[truths[length]]+[np.mean([graphs[length,r,m] for r in range(5)],axis=0) for m in METHODS]
-            for ax,a,label in zip(axes[row],matrices,['Reference']+[LABEL[m] for m in METHODS]):
+            for ax,a,label in zip(axes[row],matrices,['Ground truth']+[LABEL[m] for m in METHODS]):
                 a=np.array(a,dtype=float);np.fill_diagonal(a,np.nan)
                 ax.imshow(a,vmin=0,vmax=1,cmap='Blues');ax.set_title(label,fontsize=9)
                 ax.set(xticks=[0,9,19],xticklabels=['1','10','20'],yticks=[0,9,19],yticklabels=['1','10','20'])

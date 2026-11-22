@@ -2,6 +2,9 @@
   "latex-workshop.latex.recipe.default": "latexmk (LuaLaTeX)",
   "latex-workshop.latex.build.enableMagicComments": false,
   "latex-workshop.latex.outDir": "%DIR%/build",
+  "latex-workshop.latex.search.rootFiles.include": [
+    "materials/papers/main.tex"
+  ],
   "latex-workshop.latex.recipes": [
     {
       "name": "latexmk (LuaLaTeX)",

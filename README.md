@@ -161,8 +161,11 @@ See [experiments/README.md](experiments/README.md). The repository provides one 
 | Lorenz96 | Nonlinear structural recovery | `python -m experiments.lorenz96.run --mode full --device cuda:0` |
 | Linear VAR | Positive/negative sign recovery | `python -m experiments.linear_var.run --mode full --device cuda:0` |
 | Favorita | Category-sales structure and held-out prediction | `python -m experiments.favorita.run --device cuda:0` |
+| Lotka–Volterra | Predator–prey sign recovery; independent pilot selection and 20 main fits | `python -m experiments.lotka_volterra.run --devices cuda:0 cuda:1 --offline` |
 
 Synthetic pipelines support `--mode smoke --device cpu`. Full protocols record all seeds, tuning/evaluation separation, normalized L0 grids and source/environment identifiers. Original datasets and result archives are stored separately from the public source code.
+
+Lotka–Volterra uses a single intermediate layer with 32 nodes. The proposed model explores L0 scales `[0.003,0.01,0.03,0.1,0.2]` and smoothness coefficients `[0.01,0.1]` on three independent pilot series. Each method then uses one fixed setting on five evaluation series: five proposed fits, ten GVAR fits including both time directions, and five linear-VAR fits. See [the experiment protocol](experiments/lotka_volterra/README.md) for completed-result reuse.
 
 NGC's cMLP and the ungated GVAR remain comparison methods. Proximal input-weight updates and signed-weight regularizers belong to these baselines; GSE-VAR and GSE-VARX train binary gates with DisARM.
 

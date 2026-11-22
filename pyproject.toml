@@ -19,7 +19,7 @@ dependencies = [
 
 
 [project.urls]
-Repository = "https://github.com/koyarctan/GSE-VAR"
+Repository = "https://github.com/kuritanh/GSE-VAR"
 
 
 [project.optional-dependencies]

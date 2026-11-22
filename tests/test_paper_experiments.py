@@ -110,3 +110,30 @@ def test_notebook_sources_match_canonical_entry_points_and_have_no_outputs(kind)
     assert f'experiments.{kind}.run' in text
     assert 'TRAIN = False' in text
     assert 'GSE-SGL' not in text
+
+
+def test_lorenz_selected_gvar_and_curve_fits_are_cached_without_retraining(tmp_path):
+    from experiments.lorenz96.run import configuration, run
+    config=configuration('smoke','cpu')
+    config.update(lengths=[48],main_seeds=[0],output_root=str(tmp_path))
+    output=run(ROOT,config)
+    index=json.loads((output/'main_index.json').read_text(encoding='utf-8'))
+    selected=json.loads((output/'selection.json').read_text(encoding='utf-8'))['48']
+    dataset=Path(index[0]['dataset']).stem
+    specs=[]
+    for path in (output/'fits').glob('*.npz'):
+        with np.load(path,allow_pickle=False) as arrays:
+            spec=json.loads(str(arrays['fit_spec']))
+        if spec['dataset']==dataset:
+            specs.append(spec)
+    gvar=[s for s in specs if s['method']=='GVAR']
+    assert len(gvar)==2 and {s['reverse'] for s in gvar}=={False,True}
+    assert all(s['profile']==selected['GVAR'] for s in gvar)
+    for method in ('GSE-VAR','NGC'):
+        part=[s for s in specs if s['method']==method]
+        assert len(part)==2
+        assert sum(s['profile']==selected[method] for s in part)==1
+    started=(output/'progress.log').read_text(encoding='utf-8').count(' START ')
+    assert started==15  # Eight pilot fits and seven main/path fits.
+    assert run(ROOT,config)==output
+    assert (output/'progress.log').read_text(encoding='utf-8').count(' START ')==started

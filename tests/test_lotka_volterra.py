@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from experiments.lotka_volterra.data import generate, published, source_manifest
-from experiments.lotka_volterra.protocol import configuration, tasks, select, reference_trgc
+from experiments.lotka_volterra.protocol import configuration, tasks, select, reference_trgc, profiles
 from experiments.lotka_volterra.run import completed
 from experiments.shared import write_json
 
@@ -21,9 +21,18 @@ def test_full_protocol_matches_paper_and_saved_author_grid():
     assert (c['gvar_layers'], c['gvar_hidden'], c['gvar_epochs'], c['gvar_batch']) == (2, 50, 500, 256)
     np.testing.assert_allclose(c['gvar_lambdas'], np.linspace(0, 1, 5))
     np.testing.assert_allclose(c['gvar_gammas'], np.linspace(0, .01, 5))
-    assert len(tasks(c, 'pilot')) == 135
-    main = tasks(c, 'main', {'GSE-VAR':{'hidden':8}})
-    assert len(main) == 180
+    assert c['hidden'] == [32]
+    assert c['budgets'] == [.003, .01, .03, .1, .2]
+    assert c['gse_smooths'] == [.01, .1]
+    assert len(tasks(c, 'pilot')) == 105
+    selected = {m:profiles(c,m)[-1] for m in ('GSE-VAR','GVAR')}
+    main = tasks(c, 'main', selected)
+    assert len(main) == 15
+    assert sum(t['method']=='GSE-VAR' for t in tasks(c, 'pilot')) == 30
+    assert sum(t['method']=='GSE-VAR' for t in main) == 5
+    assert sum(t['method']=='GVAR' for t in main) == 5
+    assert sum(2 if t['method']=='GVAR' else 1 for t in main) == 20
+    assert all(t['profile']==selected[t['method']] for t in main if t['method'] in selected)
     assert len({t['id'] for t in main}) == len(main)
     assert not set(c['pilot_seeds']) & set(range(42, 47))
     for t in main:
@@ -50,7 +59,7 @@ def test_pilot_selection_requires_all_independent_series_and_freezes_one_setting
     for t in tasks(c, 'pilot'):
         rows.append(dict(t, edges=5, mean_sign_ba=.7+.1*t['profile'].get('budget', 0)))
     choice = select(c, rows)
-    assert choice['GSE-VAR']['budget'] == 3
+    assert choice['GSE-VAR']['budget'] == .03
     assert {t['profile']['hidden'] for t in tasks(c, 'main', choice) if t['method'] == 'GSE-VAR'} == {4}
     with pytest.raises(ValueError, match='Incomplete'):
         select(c, rows[:-1])

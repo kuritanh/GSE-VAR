@@ -13,7 +13,6 @@ slides/*
 figures/*
 data/*
 results/*
-experiments/*
 REFACTORING_RULES.md
 disarm_theory.md
 .agents/*

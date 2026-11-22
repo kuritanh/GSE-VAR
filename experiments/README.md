@@ -13,7 +13,7 @@ python -m pip install -e ".[experiments]"
 | Lorenz96 | `python -m experiments.lorenz96.run --mode full --device cuda:0` | `lorenz96/experiment.ipynb` | Independent pilot selection; F1 at the selected setting; PR/ROC regularization paths |
 | Linear VAR | `python -m experiments.linear_var.run --mode full --device cuda:0` | `linear_var/experiment.ipynb` | Independent pilot selection; positive/negative BA and their mean |
 | Favorita | `python -m experiments.favorita.run --device cuda:0` | `favorita/experiment.ipynb` | Minimum validation MSE; held-out MSE, MAE and selected routes |
-| Lotka–Volterra | `python -m experiments.lotka_volterra.run --devices cuda:0 cuda:1 cuda:2` | `lotka_volterra/experiment.ipynb` | Verified publication data; signed BA; independent pilot selection; full author GVAR grid |
+| Lotka–Volterra | `python -m experiments.lotka_volterra.run --devices cuda:0 cuda:1` | `lotka_volterra/experiment.ipynb` | Verified publication data; independent pilot selection; 20 main fits across three methods; reusable completed pilot/main results |
 
 Synthetic experiments support `--mode smoke --device cpu` for pipeline verification with small data and few epochs. Smoke results are separate from full results. Notebooks require `TRAIN=True` to start fitting.
 
@@ -34,7 +34,7 @@ The absolute Python path preserves the selected virtual environment. Detach with
 - `lorenz96/`: the Lorenz96 protocol and its exact ten-candidate grids.
 - `linear_var/`: signed linear-VAR recovery.
 - `favorita/`: calendar alignment, training-only preprocessing and validation selection.
-- `lotka_volterra/`: multi-species predator–prey reproduction, a three-GPU work queue and a portable remote bundle; see its README for the two selection protocols.
+- `lotka_volterra/`: multi-species predator–prey reproduction, a multi-GPU work queue and a portable remote bundle; see its README for baseline reuse and selection protocols.
 - `reference/`: fixed upstream source excerpts and licenses for data generation and baseline fitting.
 - `analyze.py`: read-only aggregation of completed runs.
 - `paper_figures.py`: figure generation from the saved publication archives.
@@ -43,7 +43,9 @@ The absolute Python path preserves the selected virtual environment. Detach with
 
 Runs save their full configuration, source snapshot, environment, generation/training seeds, training histories, checkpoint weights and evaluation arrays. Coefficient axes are `[sample, lag_oldest_first, target, source]`. An edge is selected if any lag gate is one; self-edges are excluded from recovery metrics. Inference uses probability >= 0.5.
 
-F1 uses the setting chosen on independent pilot data. AUPRC/AUROC for GSE-VAR and NGC use all regularization candidates at the selected width. GVAR and linear VAR use their native score thresholds. PR integration is trapezoidal over observed points; average precision is saved separately. Missing endpoints and nonmonotone paths must be inspected rather than silently repaired.
+In Lorenz96, F1 uses the setting chosen on independent pilot data. AUPRC/AUROC for GSE-VAR and NGC use all regularization candidates at the selected intermediate-layer node count. Cached fits are shared between the F1 evaluation and the regularization paths. GVAR uses one pilot-selected setting and both time directions for each evaluation series; its ranking curve uses coefficient scores. Linear VAR uses p-value scores. PR integration is trapezoidal over observed points; average precision is saved separately.
+
+In Lotka–Volterra, all main metrics use one fixed setting per method. GSE-VAR uses gate probabilities for ranking. The `auprc` field contains average precision, matching the author implementation; trapezoidal PR area is saved as `auprc_trapezoid`.
 
 ```bash
 python -m experiments.analyze results/12_Lorenz96/full_<run_id>
