@@ -106,7 +106,7 @@ dataset = construct_varx_lagged_dataset(
 )
 ```
 
-For `fit_gse_varx`, pass the same metadata as keyword arguments. Already-expanded columns can instead be identified by `ExogenousFeature` entries in an `ExogenousLayout`, passed as `exog_features`. Packed tensors have shape `[sample, 1, feature]`. Each physical source/lag feature has one gate per target, and source-level graphs aggregate selected routes. Missing source/lag combinations appear as NaN in dense views. External identities remain attached to the fitted result and coefficient evaluations.
+For `fit_gse_varx`, pass the same metadata as keyword arguments. Already-expanded columns can instead be identified by `ExogenousFeature` entries in an `ExogenousLayout`, passed as `exog_features`. Packed tensors have shape `[sample, 1, feature]`. Coefficient generators are independent for each physical lag and prediction target: a coefficient uses only selected external inputs at its own lag. This also applies to current and known-ahead inputs. Each physical source/lag feature has one gate per target, and source-level graphs aggregate selected routes. Missing source/lag combinations appear as NaN in dense views. External identities remain attached to the fitted result and coefficient evaluations.
 
 ### Validation and early stopping
 

@@ -400,9 +400,10 @@ def fit_gse_varx(
 
     Optional exog_features identifies already-expanded columns. Alternatively,
     exog_names/exog_lags describe raw variables and allowed physical lags;
-    negative lags require known_future_exog. Layout-aware mode preserves one
-    joint packed exogenous coefficient generator, selects each packed source/lag route independently, and returns source-level graphs/strengths while
-    keeping the coefficient tensor packed. Legacy uniform-lag mode is unchanged.
+    negative lags require known_future_exog. Layout-aware mode uses independent
+    coefficient generators per physical lag and target, selects each packed
+    source/lag route independently, and returns source-level graphs/strengths
+    while keeping the coefficient tensor packed. Uniform-lag mode is unchanged.
 
     Optional validation_data is a preconstructed VARXLaggedDataset or a tuple
     of raw/already-expanded (endog, exog) blocks using the same lag metadata.

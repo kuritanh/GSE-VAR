@@ -171,6 +171,50 @@ class TargetLagwiseMLP(nn.Module):
         return activations
 
 
+class PackedLagwiseMLP(nn.Module):
+    """Independent target-wise MLPs for each physical exogenous lag.
+
+    Keep the public packed feature order while restricting each network to
+    the features at its own lag, including current and known-ahead inputs.
+    """
+
+    def __init__(self, layout: ExogenousLayout, num_targets: int,
+                 hidden_dim: int, num_hidden_layers: int) -> None:
+        super().__init__()
+        self.lags = tuple(int(lag) for lag in layout.lags)
+        self.num_features = len(layout.features)
+        self.num_targets = num_targets
+        self.lag_networks = nn.ModuleList()
+        feature_order = []
+        for index, lag in enumerate(self.lags):
+            group = [i for i, feature in enumerate(layout.features) if feature.lag == lag]
+            self.register_buffer(f"feature_indices_{index}", torch.tensor(group, dtype=torch.long))
+            feature_order.extend(group)
+            self.lag_networks.append(TargetLagwiseMLP(
+                num_lags=1, num_targets=num_targets, input_dim=len(group),
+                hidden_dim=hidden_dim, output_dim=len(group),
+                num_hidden_layers=num_hidden_layers,
+            ))
+        self.register_buffer("packed_order", torch.argsort(torch.tensor(feature_order)))
+
+    def reset_parameters(self) -> None:
+        for network in self.lag_networks:
+            network.reset_parameters()
+
+    def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+        expected = (1, self.num_targets, self.num_features)
+        if inputs.ndim != 4 or inputs.shape[1:] != expected:
+            raise ValueError(
+                f"expected packed inputs shape [batch, 1, {self.num_targets}, "
+                f"{self.num_features}], got {tuple(inputs.shape)}"
+            )
+        coefficients = [
+            network(inputs.index_select(-1, getattr(self, f"feature_indices_{index}")))
+            for index, network in enumerate(self.lag_networks)
+        ]
+        return torch.cat(coefficients, dim=-1).index_select(-1, self.packed_order)
+
+
 def _prediction_jacobian_components(
     raw_coefficients: torch.Tensor,
     coefficients: torch.Tensor,
@@ -440,6 +484,8 @@ class GSEVARX(nn.Module):
     number of endogenous variables; source dimensions can differ by branch.
     Initial coefficients copy the most recent endogenous observation under
     unit gates, with zero exogenous coefficients and a zero intercept.
+    Packed external features are grouped by physical lag internally, with
+    independent coefficient generators for every lag and target.
     """
 
     def __init__(
@@ -498,14 +544,19 @@ class GSEVARX(nn.Module):
             output_dim=num_endogenous,
             num_hidden_layers=num_hidden_layers,
         )
-        self.exogenous_coeff_net = TargetLagwiseMLP(
-            num_lags=self.num_exogenous_terms,
-            num_targets=num_endogenous,
-            input_dim=num_exogenous,
-            hidden_dim=hidden_layer_size,
-            output_dim=num_exogenous,
-            num_hidden_layers=num_hidden_layers,
-        )
+        if exogenous_layout is None:
+            self.exogenous_coeff_net = TargetLagwiseMLP(
+                num_lags=self.num_exogenous_terms,
+                num_targets=num_endogenous,
+                input_dim=num_exogenous,
+                hidden_dim=hidden_layer_size,
+                output_dim=num_exogenous,
+                num_hidden_layers=num_hidden_layers,
+            )
+        else:
+            self.exogenous_coeff_net = PackedLagwiseMLP(
+                exogenous_layout, num_endogenous, hidden_layer_size, num_hidden_layers,
+            )
         nn.init.ones_(self.endogenous_coeff_net.biases[-1][-1].diagonal())
         y_shape = (order, num_endogenous, num_endogenous)
         x_shape = (self.num_exogenous_terms, num_endogenous, num_exogenous)
@@ -610,7 +661,7 @@ class GSEVARX(nn.Module):
     @staticmethod
     def _branch_coefficients(
         inputs: torch.Tensor,
-        coefficient_network: TargetLagwiseMLP,
+        coefficient_network: nn.Module,
         gate_parameter: torch.Tensor,
         *,
         detach_gate: bool,
@@ -627,7 +678,7 @@ class GSEVARX(nn.Module):
     @staticmethod
     def _branch_jacobian_components(
         inputs: torch.Tensor,
-        coefficient_network: TargetLagwiseMLP,
+        coefficient_network: nn.Module,
         gate_parameter: torch.Tensor,
         *,
         create_graph: bool,
