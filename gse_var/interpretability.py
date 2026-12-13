@@ -15,7 +15,19 @@ class JacobianAgreementResult:
     Array fields use ``[sample, lag, target, source]``.  ``active_*`` metrics
     exclude structurally zero gate entries so exact zeros cannot make the
     reported agreement look artificially strong.
-    """
+
+    Attributes:
+        coefficients: Coefficient values.
+        jacobian: Prediction derivatives with respect to the input.
+        mismatch: Difference between the coefficient and Jacobian tensors.
+        mse: Mean squared coefficient-Jacobian difference.
+        mae: Mean absolute coefficient-Jacobian difference.
+        relative_frobenius_error: Frobenius norm of the difference relative to that of the Jacobian.
+        cosine_similarity: Cosine similarity between coefficients and derivatives.
+        active_mse: Mean squared difference over active entries.
+        active_mae: Mean absolute difference over active entries.
+        active_sign_agreement: Fraction of active entries with matching signs.
+        active_count: Number of active entries used in the active-entry metrics."""
 
     coefficients: np.ndarray
     jacobian: np.ndarray
@@ -32,7 +44,11 @@ class JacobianAgreementResult:
 
 @dataclass(frozen=True)
 class GSEVARXJacobianAgreementResult:
-    """Separate endogenous and exogenous agreement diagnostics."""
+    """Separate endogenous and exogenous agreement diagnostics.
+
+    Attributes:
+        endogenous: Agreement results for the endogenous branch.
+        exogenous: Agreement results for the external branch."""
 
     endogenous: JacobianAgreementResult
     exogenous: JacobianAgreementResult
@@ -170,7 +186,16 @@ def evaluate_jacobian_agreement(
         value is greater than this threshold.
     zero_tolerance:
         Magnitudes at or below this value count as zero for sign agreement.
-    """
+
+    Args:
+        model: Model instance. When optional, a new model is constructed if omitted.
+        inputs: Lagged input tensor.
+        batch_size: Number of samples per batch.
+        active_threshold: Threshold used to identify active coefficient entries.
+        zero_tolerance: Tolerance used when comparing signs near zero.
+
+    Returns:
+        JacobianAgreementResult: Coefficients, derivatives, and agreement metrics."""
     if model.causal_gate is None:
         raise ValueError(
             "evaluate_jacobian_agreement requires a binary-gated GSE-VAR"
@@ -222,7 +247,18 @@ def evaluate_varx_jacobian_agreement(
     active_threshold: float = 1e-8,
     zero_tolerance: float = 1e-8,
 ) -> GSEVARXJacobianAgreementResult:
-    """Evaluate both GSEVARX branches on aligned lagged predictors."""
+    """Evaluate both GSEVARX branches on aligned lagged predictors.
+
+    Args:
+        model: Model instance. When optional, a new model is constructed if omitted.
+        endogenous_inputs: Lagged endogenous input tensor.
+        exogenous_inputs: External input tensor aligned with the endogenous inputs.
+        batch_size: Number of samples per batch.
+        active_threshold: Threshold used to identify active coefficient entries.
+        zero_tolerance: Tolerance used when comparing signs near zero.
+
+    Returns:
+        GSEVARXJacobianAgreementResult: Agreement metrics for each branch."""
     _validate_metric_options(batch_size, active_threshold, zero_tolerance)
     device, dtype = _model_device_and_dtype(model)
     endogenous_t = torch.as_tensor(

@@ -6,7 +6,7 @@ from gse_var import GSEVARTrainingConfig,fit_gse_var
 
 def test_binary_var_preserves_reference_weights_coefficients_and_history():
     data=np.random.default_rng(751).normal(size=(24,3))
-    cfg=GSEVARTrainingConfig(order=2,hidden_layer_size=3,max_epochs=4,batch_size=7,
+    cfg=GSEVARTrainingConfig(order=2,hidden_layer_size=3,max_epochs=4,batch_size=22,
         learning_rate=.003,gate_learning_rate=.03,lambda_l0=.02,gate_probability_init=.5,
         coefficient_weight_decay=.03,lambda_smooth=.02,lambda_jacobian=.01,
         shuffle=True,seed=17,verbose=0,device='cpu')

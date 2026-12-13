@@ -171,16 +171,29 @@ def plot_causal_gate_by_lag(
     retain actual lag/current/lead numbers, original sources, and NaN holes.
     binary=True selects exactly the nonzero lag routes and their union.
 
-    Parameters
-    ----------
-    result_or_model:
-        A ``GSEVARFitResult`` returned by ``fit_gse_var`` or a ``GSEVAR``
-        instance with binary structural gates.
-    include_summary:
-        If true, append a final panel summarizing gate strength over lags.
-    summary:
-        Summary used for the final panel: ``"norm"``, ``"max"``, or ``"mean"``.
-    """
+    Args:
+        result_or_model: Fitted result object or model.
+        variable_names: Optional variable labels.
+        branch: Endogenous or external model branch to display.
+        target_names: Optional target labels.
+        source_names: Optional source labels.
+        binary: Whether to display binary selected edges.
+        include_summary: Whether to add an aggregated panel.
+        summary: Aggregation used for the summary panel.
+        percentile: Percentile used to set the heatmap color scale.
+        cmap: Matplotlib colormap name.
+        annotate: Whether to label cells with their values.
+        annotation_format: Numeric format used for cell labels.
+        title: Optional figure title.
+        figsize: Optional figure size in inches.
+        ncols: Number of subplot columns.
+        tick_label_step: Spacing between displayed tick labels.
+        save_path: Optional output path for the figure.
+        dpi: Resolution for saving the figure.
+        show: Whether to display the figure.
+
+    Returns:
+        tuple: Matplotlib figure and axes."""
     plt = _require_matplotlib()
     gate, lags, names, sources = _branch_gate(result_or_model, branch, variable_names,
                                             target_names, source_names)
@@ -331,6 +344,14 @@ def _branch_coeffs(result_or_model, branch, data=None, exog_inputs=None, batch_s
 
 @dataclass(frozen=True)
 class CausalGateMatrices:
+    """Store lag-specific and aggregated gate matrices.
+
+    Attributes:
+        lags: Physical lags represented by the matrices.
+        by_lag: Gate matrices indexed by lag.
+        aggregated: Graph aggregated across the selected lags.
+        target_names: Optional target labels.
+        source_names: Optional source labels."""
     lags: np.ndarray
     by_lag: np.ndarray
     aggregated: np.ndarray
@@ -344,7 +365,17 @@ def causal_gate_matrices(result_or_model, *, branch="endogenous",
 
     ``lag_scope='past'`` excludes current/lead inputs. An all-input exogenous
     graph is a predictive dependency graph, not a Granger significance test.
-    """
+
+    Args:
+        result_or_model: Fitted result object or model.
+        branch: Endogenous or external model branch to display.
+        lag_scope: Lags included in the graph.
+        variable_names: Optional variable labels.
+        target_names: Optional target labels.
+        source_names: Optional source labels.
+
+    Returns:
+        CausalGateMatrices: Lag-specific and aggregated gate matrices."""
     gate, lags, targets, sources = _branch_gate(result_or_model, branch, variable_names,
                                               target_names, source_names)
     if lag_scope not in ("all", "past"):
@@ -360,7 +391,26 @@ def plot_causal_graph_matrix(result_or_model, *, branch="endogenous",
                              lag_scope="all", variable_names=None, target_names=None,
                              source_names=None, title=None, figsize=None, annotate=None,
                              tick_label_step=1, cmap="viridis", save_path=None, dpi=300, show=True):
-    """Plot the lag-aggregated binary graph separately from lag panels."""
+    """Plot the lag-aggregated binary graph separately from lag panels.
+
+    Args:
+        result_or_model: Fitted result object or model.
+        branch: Endogenous or external model branch to display.
+        lag_scope: Lags included in the graph.
+        variable_names: Optional variable labels.
+        target_names: Optional target labels.
+        source_names: Optional source labels.
+        title: Optional figure title.
+        figsize: Optional figure size in inches.
+        annotate: Whether to label cells with their values.
+        tick_label_step: Spacing between displayed tick labels.
+        cmap: Matplotlib colormap name.
+        save_path: Optional output path for the figure.
+        dpi: Resolution for saving the figure.
+        show: Whether to display the figure.
+
+    Returns:
+        tuple: Matplotlib figure and axes."""
     plt = _require_matplotlib()
     matrices = causal_gate_matrices(result_or_model, branch=branch,
                                     lag_scope=lag_scope, variable_names=variable_names,
@@ -395,7 +445,30 @@ def plot_edge_lag_forest(result_or_model, data, *, branch="endogenous", exog_inp
     Dots are period means/medians; bars are within-input empirical quantiles,
     NOT confidence intervals. No training coefficients, responses or bootstrap
     estimates are used. Every displayed row is a valid (target, source, lag).
-    """
+
+    Args:
+        result_or_model: Fitted result object or model.
+        data: Input observations or a list of independent series.
+        branch: Endogenous or external model branch to display.
+        exog_inputs: External predictors corresponding to the supplied endogenous predictors.
+        edges: Optional target-source index pairs to plot.
+        top_n: Maximum number of edges selected automatically.
+        exclude_self: Whether automatic edge selection excludes self-edges.
+        variable_names: Optional variable labels.
+        target_names: Optional target labels.
+        source_names: Optional source labels.
+        quantiles: Lower and upper quantiles for the displayed interval.
+        center: Statistic used for the central coefficient estimate.
+        dataset_label: Label describing the supplied predictors.
+        batch_size: Number of samples per batch.
+        title: Optional figure title.
+        figsize: Optional figure size in inches.
+        save_path: Optional output path for the figure.
+        dpi: Resolution for saving the figure.
+        show: Whether to display the figure.
+
+    Returns:
+        tuple: Matplotlib figure and axes."""
     if data is None:
         raise ValueError("forest plots require explicit input data")
     if center not in ("mean", "median"):
@@ -528,7 +601,32 @@ def plot_edge_lag_boxplots(
     ``edges`` are specified as ``(target, source)`` pairs, matching the tensor
     convention ``coeffs[:, lag, target, source]``. If ``edges`` is omitted, the
     strongest edges are selected from ``result.causal_strength``.
-    """
+
+    Args:
+        result: Fitted result object.
+        edges: Optional target-source index pairs to plot.
+        top_n: Maximum number of edges selected automatically.
+        exclude_self: Whether automatic edge selection excludes self-edges.
+        value: Coefficient transformation to display.
+        variable_names: Optional variable labels.
+        branch: Endogenous or external model branch to display.
+        target_names: Optional target labels.
+        source_names: Optional source labels.
+        data: Input observations or a list of independent series.
+        exog_inputs: External predictors corresponding to the supplied endogenous predictors.
+        batch_size: Number of samples per batch.
+        percentile_ylim: Percentile used to set the vertical axis limits.
+        title: Optional figure title.
+        figsize: Optional figure size in inches.
+        ncols: Number of subplot columns.
+        box_color: Color used for boxes.
+        median_color: Color used for median lines.
+        save_path: Optional output path for the figure.
+        dpi: Resolution for saving the figure.
+        show: Whether to display the figure.
+
+    Returns:
+        tuple: Matplotlib figure and axes."""
     plt = _require_matplotlib()
     coeffs = _branch_coeffs(result, branch, data, exog_inputs, batch_size)
     _, lags, names, sources = _branch_gate(result, branch, variable_names, target_names, source_names)

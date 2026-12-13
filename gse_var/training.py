@@ -22,7 +22,28 @@ class GSEVARTrainingConfig:
     Adam updates both parameter blocks jointly.
     Self-routes have the same selection cost as other routes. No temperature,
     annealing schedule, or post-selection refit is used.
-    """
+
+    Attributes:
+        order: Number of endogenous lags.
+        hidden_layer_size: Number of units in each hidden layer.
+        num_hidden_layers: Number of hidden layers.
+        max_epochs: Maximum number of training epochs.
+        batch_size: Number of samples per batch.
+        learning_rate: Learning rate for model parameters.
+        lambda_l0: Weight of the expected gate-selection penalty.
+        lambda_smooth: Weight of the temporal coefficient-smoothness penalty.
+        lambda_jacobian: Weight of the coefficient and Jacobian discrepancy penalty.
+        coefficient_weight_decay: Weight of coefficient-generator parameter decay.
+        gate_probability_init: Initial probability that a gate is open.
+        seed: Random seed, or None to leave random generators unseeded.
+        shuffle: Whether to shuffle training samples each epoch.
+        strength_aggregation: Aggregation used to summarize coefficient strengths.
+        smoothness_mode: Form of temporal smoothness penalty.
+        smoothness_eps: Stabilizer for relative smoothness.
+        verbose: Controls training progress output.
+        log_every: Number of epochs between progress reports.
+        device: PyTorch device, or None to select the default device.
+        gate_learning_rate: Optional separate learning rate for gate logits."""
 
     order: int
     hidden_layer_size: int
@@ -48,6 +69,14 @@ class GSEVARTrainingConfig:
 
 @dataclass
 class GSEVARFitResult:
+    """Store the fitted GSE-VAR model and its training results.
+
+    Attributes:
+        model: Model instance. When optional, a new model is constructed if omitted.
+        history: Training metrics recorded by epoch.
+        coeffs: Coefficient values.
+        causal_strength: Estimated strength for each target-source pair.
+        causal_graph: Estimated binary graph."""
     model: GSEVAR
     history: dict[str, list[float]] = field(default_factory=dict)
     coeffs: np.ndarray | None = None
@@ -56,6 +85,7 @@ class GSEVARFitResult:
 
     @property
     def intercept(self) -> np.ndarray:
+        """Return the fitted model intercept."""
         return self.model.intercept.detach().cpu().numpy().copy()
 
 
@@ -149,38 +179,82 @@ def _iter_batches(
         yield indices_t[start : start + batch_size]
 
 
+@dataclass(frozen=True)
+class _BatchPairs:
+    """Positions of adjacent time points in a single forward pass."""
+
+    current: torch.Tensor
+    previous: torch.Tensor
+    weight: float
+
+
+def _training_batches(dataset, config, rng, use_smoothness):
+    """Yield response indices, forward-pass indices and optional adjacent pairs.
+
+    Assign a pair to the batch containing its later time point. Both rows are
+    evaluated together, using the same parameters and sampled gates. Only the
+    original rows contribute prediction, coefficient and Jacobian losses.
+    """
+    times = dataset.time_index
+    n = len(times)
+    batches = _iter_batches(n, config.batch_size, config.shuffle, rng, times.device)
+    if not use_smoothness:
+        for indices in batches:
+            yield indices, indices, None
+        return
+
+    # Dataset construction keeps continuous blocks in chronological order.
+    series = dataset.series_index
+    valid = torch.zeros_like(times, dtype=torch.bool)
+    valid[1:] = (times[1:] - times[:-1] == 1) & (series[1:] == series[:-1])
+    later_rows = torch.nonzero(valid, as_tuple=True)[0]
+    total_pairs = len(later_rows)
+    rows = torch.arange(n, device=times.device)
+    positions = torch.full_like(rows, -1)
+    for indices in batches:
+        batch = rows[indices] if isinstance(indices, slice) else indices
+        positions[batch] = rows[:len(batch)]
+        if len(batch) == n:
+            # Preserve the chronological order of the full-batch reduction.
+            yield indices, indices, _BatchPairs(positions[later_rows], positions[later_rows - 1], 1.)
+            return
+
+        current = torch.nonzero(valid[batch], as_tuple=True)[0]
+        predecessors = batch[current] - 1
+        # Append only predecessors outside this batch. Each input is evaluated once.
+        missing = predecessors[positions[predecessors] < 0]
+        inputs = torch.cat((batch, missing))
+        positions[missing] = rows[len(batch):len(inputs)]
+        previous = positions[predecessors]
+        positions[inputs] = -1
+        # Sample-weighted batch means must give each valid pair weight 1/total_pairs.
+        weight = n * len(current) / (len(batch) * total_pairs) if total_pairs else 0.0
+        yield indices, inputs, _BatchPairs(current, previous, weight)
+
+
 def temporal_smoothness_penalty(
     coeffs: torch.Tensor,
     time_index: torch.Tensor,
     mode: SmoothnessMode = "absolute",
     eps: float = 1e-8,
 ) -> torch.Tensor:
-    """Penalty for adjacent coefficient changes within the same continuous run."""
-    if coeffs.shape[0] < 2:
-        return coeffs.new_zeros(())
+    """Penalty for adjacent coefficient changes within the same continuous run.
 
-    order = torch.argsort(time_index)
-    sorted_t = time_index[order]
-    sorted_coeffs = coeffs[order]
-    adjacent = (sorted_t[1:] - sorted_t[:-1]) == 1
-    if not torch.any(adjacent):
-        return coeffs.new_zeros(())
+    Args:
+        coeffs: Coefficient values.
+        time_index: Time index associated with each sample.
+        mode: Penalty mode.
+        eps: Numerical stabilizer.
 
-    diffs = sorted_coeffs[1:][adjacent] - sorted_coeffs[:-1][adjacent]
-    if mode == "absolute":
-        return torch.mean(diffs.pow(2))
-    if mode == "relative":
-        denom = (
-            sorted_coeffs[:-1][adjacent]
-            .pow(2)
-            .mean(dim=(1, 2, 3), keepdim=True)
-            + eps
-        )
-        return torch.mean(diffs.pow(2) / denom)
-    raise ValueError(f"unsupported smoothness mode: {mode}")
+    Returns:
+        torch.Tensor: Scalar penalty for adjacent coefficient changes."""
+    if coeffs.ndim != 4:
+        coeffs = coeffs.flatten(start_dim=1) if coeffs.ndim > 1 else coeffs[:, None]
+        coeffs = coeffs[:, None, None, :]
+    return _smoothness_losses(coeffs, time_index, mode, eps)[0]
 
 
-def _smoothness_losses(coefficients, times, mode, eps):
+def _smoothness_losses(coefficients, times, mode, eps, pairs: _BatchPairs | None = None):
     """Original scalar penalty and valid loss differences for each target.
 
     Absolute smoothness is additive across targets. Relative smoothness has a
@@ -189,26 +263,31 @@ def _smoothness_losses(coefficients, times, mode, eps):
     """
     num_targets = coefficients.shape[2]
     zero = coefficients.new_zeros(())
-    if len(coefficients) < 2:
+    if pairs is None:
+        order = torch.argsort(times)
+        sorted_coefficients = coefficients[order]
+        adjacent = (times[order][1:] - times[order][:-1]) == 1
+        previous = sorted_coefficients[:-1][adjacent]
+        current = sorted_coefficients[1:][adjacent]
+        weight = 1.0
+    else:
+        previous = coefficients[pairs.previous]
+        current = coefficients[pairs.current]
+        weight = pairs.weight
+    if not len(previous):
         return zero, zero.expand(num_targets)
-    order = torch.argsort(times)
-    sorted_coefficients = coefficients[order]
-    adjacent = (times[order][1:] - times[order][:-1]) == 1
-    if not torch.any(adjacent):
-        return zero, zero.expand(num_targets)
-    previous = sorted_coefficients[:-1][adjacent]
-    squared_differences = (sorted_coefficients[1:][adjacent] - previous).square()
+    squared_differences = (current - previous).square()
     if mode == "relative":
         denominator = previous.square().mean(dim=(1, 2, 3), keepdim=True) + eps
-        penalty = (squared_differences / denominator).mean()
+        penalty = (squared_differences / denominator).mean() * weight
         return penalty, penalty.detach().expand(num_targets)
     if mode != "absolute":
         raise ValueError(f"unsupported smoothness mode: {mode}")
     target_losses = squared_differences.detach().mean(dim=(0, 1, 3)) / num_targets
-    return squared_differences.mean(), target_losses
+    return squared_differences.mean() * weight, target_losses * weight
 
 
-def _masked_losses(model, inputs, targets, times, mask, config):
+def _masked_losses(model, inputs, targets, times, mask, config, pairs=None):
     """Unchanged scalar objectives plus detached per-target score losses.
 
     Each target's MSE/absolute-smoothness/Jacobian contribution includes 1/p,
@@ -218,19 +297,19 @@ def _masked_losses(model, inputs, targets, times, mask, config):
     prediction, coefficients, mismatch = model._masked_forward(
         inputs, mask, need_mismatch=config.lambda_jacobian != 0,
     )
-    squared_errors = (prediction - targets).square()
+    squared_errors = (prediction[:len(targets)] - targets).square()
     mse = squared_errors.mean()
     target_losses = squared_errors.detach().mean(dim=0) / model.num_vars
     smooth = mse.new_zeros(())
     if config.lambda_smooth:
         penalty, target_penalties = _smoothness_losses(
-            coefficients, times, config.smoothness_mode, config.smoothness_eps,
+            coefficients, times, config.smoothness_mode, config.smoothness_eps, pairs,
         )
         smooth = config.lambda_smooth * penalty
         target_losses = target_losses + config.lambda_smooth * target_penalties
     jacobian = mse.new_zeros(())
     if mismatch is not None:
-        squared_mismatch = mismatch.square()
+        squared_mismatch = mismatch[:len(targets)].square()
         jacobian = config.lambda_jacobian * squared_mismatch.mean()
         target_losses = target_losses + config.lambda_jacobian * (
             squared_mismatch.detach().mean(dim=(0, 1, 3)) / model.num_vars
@@ -300,9 +379,9 @@ def _adam_disarm_step(model, evaluate, costs, config, optimizer, generator):
     return metrics
 
 
-def _disarm_step(model, inputs, targets, times, config, optimizer, generator):
+def _disarm_step(model, inputs, targets, times, config, optimizer, generator, pairs=None):
     metrics = _adam_disarm_step(
-        model, lambda masks: _masked_losses(model, inputs, targets, times, masks["endogenous"], config),
+        model, lambda masks: _masked_losses(model, inputs, targets, times, masks["endogenous"], config, pairs),
         {"endogenous": config.lambda_l0}, config, optimizer, generator)
     model.update_causal_gate_()
     return metrics
@@ -321,7 +400,15 @@ def fit_gse_var(
     can validate/save checkpoints without resetting optimizer or sampling RNG.
     Recorded training losses are pre-update two-mask Monte Carlo estimates;
     returned coefficients and graph are from the final fixed binary mask.
-    """
+
+    Args:
+        data: Input observations or a list of independent series.
+        config: Training settings.
+        model: Model instance. When optional, a new model is constructed if omitted.
+        epoch_callback: Optional callback invoked after each training epoch.
+
+    Returns:
+        GSEVARFitResult: Fitted model, training history, coefficients, and graph."""
     _validate_config(config)
     if config.seed is not None:
         np.random.seed(config.seed)
@@ -351,14 +438,13 @@ def fit_gse_var(
         model.train()
         totals = {name: torch.zeros((), device=device) for name in history}
         samples = 0
-        for indices in _iter_batches(len(dataset.predictors), config.batch_size,
-                                     config.shuffle, rng, device):
-            inputs, targets = dataset.predictors[indices], dataset.responses[indices]
+        for indices, forward_indices, pairs in _training_batches(dataset, config, rng, config.lambda_smooth):
+            inputs, targets = dataset.predictors[forward_indices], dataset.responses[indices]
             metrics = _disarm_step(model, inputs, targets, dataset.time_index[indices],
-                                   config, optimizer, generator)
+                                   config, optimizer, generator, pairs)
             for name in totals:
-                totals[name] += metrics[name].detach() * len(inputs)
-            samples += len(inputs)
+                totals[name] += metrics[name].detach() * len(targets)
+            samples += len(targets)
         record = {name: float((value / samples).cpu()) for name, value in totals.items()}
         for name, value in record.items():
             history[name].append(value)

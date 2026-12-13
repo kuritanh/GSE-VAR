@@ -7,10 +7,21 @@ import numpy as np
 import torch
 
 from .data import LaggedDataset, VARXLaggedDataset
+from .gvar import GVARModel
+from .models import GSEVAR, GSEVARX
 
 
 @dataclass
 class CoefficientEvaluation:
+    """Store coefficients evaluated on supplied predictors.
+
+    Attributes:
+        model: Model instance. When optional, a new model is constructed if omitted.
+        coeffs: Coefficient values.
+        endogenous_coeffs: Endogenous coefficient values.
+        exogenous_coeffs: External coefficient values.
+        endogenous_names: Names of the endogenous variables, when supplied.
+        exogenous_lags: Physical lags represented by the external predictors."""
     model: object
     coeffs: np.ndarray | None = None
     endogenous_coeffs: np.ndarray | None = None
@@ -26,16 +37,28 @@ def evaluate_coefficients(result_or_model, data, *, exog_inputs=None, batch_size
     ``(endogenous_predictors, exogenous_predictors)`` tuple. Responses are never
     read. No training coefficients are reused, no refitting is done, and the
     model's original train/eval state is restored. Input scales must match fit.
-    """
+
+    Args:
+        result_or_model: Fitted result object or model.
+        data: Input observations or a list of independent series.
+        exog_inputs: External predictors corresponding to the supplied endogenous predictors.
+        batch_size: Number of samples per batch.
+
+    Returns:
+        CoefficientEvaluation: Coefficients evaluated on the supplied predictors."""
     if not isinstance(batch_size, int) or batch_size <= 0:
         raise ValueError("batch_size must be a positive integer")
     model = getattr(result_or_model, "model", result_or_model)
-    is_varx = hasattr(model, "endogenous_gate")
+    if not isinstance(model, (GSEVAR, GSEVARX, GVARModel)):
+        raise TypeError("evaluate_coefficients requires a GSEVAR, GSEVARX or GVARModel")
+    is_varx = isinstance(model, GSEVARX)
     if isinstance(data, VARXLaggedDataset):
         if not is_varx:
             raise ValueError("VARX inputs require a VARX model")
         if data.exogenous_layout != model.exogenous_layout:
             raise ValueError("evaluation input identities differ from the fitted model")
+        if not np.array_equal(data.exogenous_lags, model.exogenous_lags):
+            raise ValueError("evaluation exogenous lags differ from the fitted model")
         y, x = data.endogenous_predictors, data.exogenous_predictors
     elif isinstance(data, LaggedDataset):
         y, x = data.predictors, exog_inputs
@@ -73,12 +96,7 @@ def evaluate_coefficients(result_or_model, data, *, exog_inputs=None, batch_size
     finally:
         model.train(was_training)
     cy = np.concatenate(endogenous)
-    if is_varx:
-        layout = model.exogenous_layout
-        lags = (layout.lags if layout is not None else np.arange(
-            model.exog_order, -1 if model.include_current_exog else 0, -1))
-    else:
-        lags = None
+    lags = np.asarray(model.exogenous_lags, dtype=np.int64) if is_varx else None
     return CoefficientEvaluation(
         model=model, coeffs=None if is_varx else cy,
         endogenous_coeffs=cy if is_varx else None,

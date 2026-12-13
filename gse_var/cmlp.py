@@ -15,6 +15,27 @@ OptimizerName = Literal["adam", "ista"]
 
 @dataclass(frozen=True)
 class CMLPTrainingConfig:
+    """Configure cMLP training.
+
+    Attributes:
+        order: Number of endogenous lags.
+        hidden_layer_size: Number of units in each hidden layer.
+        num_hidden_layers: Number of hidden layers.
+        max_epochs: Maximum number of training epochs.
+        batch_size: Number of samples per batch.
+        learning_rate: Learning rate for model parameters.
+        lambda_ngc: Group or hierarchical regularization weight.
+        ridge_lambda: Weight of the ridge penalty.
+        regularizer: Regularizer applied to input weights.
+        sparse_group_lambda: Weight of the group component of sparse group lasso.
+        sparse_l1_lambda: Weight of the within-group component of sparse group lasso.
+        optimizer: Optimization algorithm.
+        seed: Random seed, or None to leave random generators unseeded.
+        shuffle: Whether to shuffle training samples each epoch.
+        causal_threshold: Threshold used to construct the estimated graph.
+        verbose: Controls training progress output.
+        log_every: Number of epochs between progress reports.
+        device: PyTorch device, or None to select the default device."""
     order: int
     hidden_layer_size: int
     num_hidden_layers: int = 1
@@ -37,6 +58,14 @@ class CMLPTrainingConfig:
 
 @dataclass
 class CMLPFitResult:
+    """Store the fitted cMLP and its training results.
+
+    Attributes:
+        model: Model instance. When optional, a new model is constructed if omitted.
+        history: Training metrics recorded by epoch.
+        coeffs: Coefficient values.
+        causal_strength: Estimated strength for each target-source pair.
+        causal_graph: Estimated binary graph."""
     model: "CMLP"
     history: dict[str, list[float]] = field(default_factory=dict)
     coeffs: np.ndarray | None = None
@@ -81,7 +110,13 @@ class _TargetMLP(nn.Module):
 
 
 class CMLP(nn.Module):
-    """Component-wise MLP baseline from Neural-GC."""
+    """Component-wise MLP baseline from Neural-GC.
+
+    Args:
+        num_vars: Number of endogenous variables.
+        order: Number of endogenous lags.
+        hidden_layer_size: Number of units in each hidden layer.
+        num_hidden_layers: Number of hidden layers."""
 
     def __init__(
         self,
@@ -103,6 +138,7 @@ class CMLP(nn.Module):
         )
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+        """Evaluate the model on the supplied input tensors."""
         if inputs.ndim != 3:
             raise ValueError("inputs must have shape [batch, lag, variables]")
         if inputs.shape[1:] != (self.order, self.num_vars):
@@ -141,6 +177,7 @@ class CMLP(nn.Module):
 
     @torch.no_grad()
     def gc_strength(self, ignore_lag: bool = True) -> torch.Tensor:
+        """Compute input-weight strengths for Granger causality estimation."""
         if ignore_lag:
             strengths = [torch.linalg.vector_norm(net.first_weight, ord=2, dim=(0, 2)) for net in self.networks]
         else:
@@ -149,6 +186,7 @@ class CMLP(nn.Module):
 
     @torch.no_grad()
     def causal_graph(self, threshold: float = 1e-8) -> torch.Tensor:
+        """Return the thresholded causal graph."""
         return (self.gc_strength(ignore_lag=True) > threshold).to(torch.int64)
 
 
@@ -159,6 +197,8 @@ def _resolve_device(device: str | torch.device | None) -> torch.device:
 
 
 def _validate_config(config: CMLPTrainingConfig) -> None:
+    if config.batch_size <= 0:
+        raise ValueError("batch_size must be positive")
     if config.lambda_ngc < 0:
         raise ValueError("lambda_ngc must be non-negative")
     if config.ridge_lambda < 0:
@@ -298,7 +338,15 @@ def fit_cmlp(
     config: CMLPTrainingConfig,
     model: CMLP | None = None,
 ) -> CMLPFitResult:
-    """Fit Neural-GC cMLP baseline with the same high-level API as GSE-VAR."""
+    """Fit Neural-GC cMLP baseline with the same high-level API as GSE-VAR.
+
+    Args:
+        data: Input observations or a list of independent series.
+        config: Training settings.
+        model: Model instance. When optional, a new model is constructed if omitted.
+
+    Returns:
+        CMLPFitResult: Fitted model, training history, and estimated graph."""
     _validate_config(config)
     if config.seed is not None:
         np.random.seed(config.seed)
@@ -326,7 +374,7 @@ def fit_cmlp(
 
     for epoch in range(1, config.max_epochs + 1):
         totals = {key: torch.zeros((), device=device) for key in history}
-        n_batches = 0
+        samples = 0
         model.train()
         for batch_idx in _iter_batches(
             predictors.shape[0],
@@ -345,36 +393,36 @@ def fit_cmlp(
             # ``criterion`` averages over targets, so rescale it to preserve
             # the reference objective and the published lambda scale.
             smooth_loss = mse * model.num_vars + ridge
-            if config.optimizer == "ista":
-                loss = smooth_loss
-                logged_loss = (loss + ngc_penalty.detach()) / model.num_vars
-            else:
-                loss = smooth_loss + ngc_penalty
-                logged_loss = loss / model.num_vars
+            loss = smooth_loss if config.optimizer == "ista" else smooth_loss + ngc_penalty
+            # Record all objective terms at the same pre-update parameters.
+            logged_loss = (smooth_loss.detach() + ngc_penalty.detach()) / model.num_vars
 
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             optimizer.step()
             if config.optimizer == "ista":
                 _prox_cmlp_(model, config)
-                ngc_penalty = _cmlp_regularize(model, config)
-                logged_loss = (
-                    mse.detach() * model.num_vars + ridge.detach() + ngc_penalty.detach()
-                ) / model.num_vars
 
-            totals["loss"] = totals["loss"] + logged_loss.detach()
-            totals["mse"] = totals["mse"] + mse.detach()
-            totals["ngc"] = totals["ngc"] + ngc_penalty.detach() / model.num_vars
-            totals["ridge"] = totals["ridge"] + ridge.detach() / model.num_vars
-            n_batches += 1
+            count = len(targets)
+            totals["loss"] += logged_loss * count
+            totals["mse"] += mse.detach() * count
+            totals["ngc"] += (ngc_penalty.detach() / model.num_vars) * count
+            totals["ridge"] += (ridge.detach() / model.num_vars) * count
+            samples += count
 
-        metrics = {key: float((value / max(n_batches, 1)).detach().cpu()) for key, value in totals.items()}
+        metrics = {key: float((value / samples).cpu()) for key, value in totals.items()}
+        if not all(np.isfinite(value) for value in metrics.values()):
+            raise FloatingPointError(f"non-finite cMLP training loss at epoch {epoch}")
         for key, value in metrics.items():
             history[key].append(value)
         _log_epoch(epoch, config, metrics, model)
 
     with torch.no_grad():
         strength = model.gc_strength(ignore_lag=True).detach().cpu().numpy()
+        if not np.isfinite(strength).all() or not torch.stack([
+            torch.isfinite(p).all() for p in model.parameters()
+        ]).all():
+            raise FloatingPointError("non-finite cMLP weights or causal strength")
         graph = model.causal_graph(config.causal_threshold).detach().cpu().numpy()
 
     return CMLPFitResult(

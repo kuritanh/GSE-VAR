@@ -48,6 +48,58 @@ def test_invalid_identity_is_rejected(feature):
         ExogenousFeature(*feature)
 
 
+@pytest.mark.parametrize("flag", ["False", "True", 1, None])
+def test_negative_lag_requires_explicit_boolean(flag):
+    with pytest.raises(ValueError, match="known_ahead"):
+        ExogenousFeature("holiday", -1, known_ahead=flag)
+
+
+def _packed_model(features):
+    spec = ExogenousLayout(tuple(ExogenousFeature(*feature) for feature in features))
+    return GSEVARX(2, len(features), 1, 0, True, 3, exogenous_layout=spec)
+
+
+@pytest.mark.parametrize("features", [
+    [("b", 1), ("a", 1), ("c", 0)],  # same lag groups, different column order
+    [("a", 1), ("c", 0), ("b", 1)],  # different lag groups
+    [("a", 2), ("b", 2), ("c", 0)],  # same column order, different physical lag
+])
+def test_checkpoint_rejects_incompatible_features_before_copying(features):
+    source = _packed_model([("a", 1), ("b", 1), ("c", 0)])
+    target = _packed_model(features)
+    before = {k: v.clone() for k, v in target.state_dict().items()}
+    for strict in (True, False):
+        with pytest.raises(RuntimeError, match="exogenous"):
+            target.load_state_dict(source.state_dict(), strict=strict)
+        for name, value in target.state_dict().items():
+            torch.testing.assert_close(value, before[name])
+
+
+def test_checkpoint_verifies_packing_indices_and_warns_on_legacy_metadata():
+    state = model().state_dict()
+    model().load_state_dict(state)
+    state.pop("_exogenous_identity")
+    with pytest.warns(UserWarning, match="Legacy checkpoint"):
+        model().load_state_dict(state)
+    name = "exogenous_coeff_net.packed_order"
+    state[name] = state[name].flip(0)
+    with pytest.raises(RuntimeError, match="lag grouping"):
+        model().load_state_dict(state)
+
+
+def test_one_exogenous_lag_cannot_be_mistaken_for_a_contemporaneous_input():
+    y = np.arange(16).reshape(8, 2)
+    x = np.arange(8).reshape(8, 1)
+    data = construct_varx_lagged_dataset(y, x, order=1, exog_order=1, include_current_exog=False)
+    lagged = GSEVARX(2, 1, 1, 1, False, 3)
+    current = GSEVARX(2, 1, 1, 0, True, 3)
+    np.testing.assert_array_equal(evaluate_coefficients(lagged, data).exogenous_lags, [1])
+    with pytest.raises(ValueError, match="exogenous lags"):
+        evaluate_coefficients(current, data)
+    with pytest.raises(RuntimeError, match="exogenous"):
+        current.load_state_dict(lagged.state_dict())
+
+
 def test_duplicate_and_inconsistent_labels_rejected():
     with pytest.raises(ValueError, match="unique"):
         ExogenousLayout((ExogenousFeature("x"), ExogenousFeature("x")))

@@ -9,6 +9,13 @@ from .exogenous import ExogenousLayout, _construct_variable_lag_dataset
 
 @dataclass(frozen=True)
 class LaggedDataset:
+    """Store lagged predictors and their corresponding observations.
+
+    Attributes:
+        predictors: Lagged predictors in sample, lag, variable order.
+        responses: Prediction targets for each sample.
+        time_index: Time index associated with each sample.
+        series_index: Index of the source series for each sample."""
     predictors: np.ndarray
     responses: np.ndarray
     time_index: np.ndarray
@@ -17,7 +24,16 @@ class LaggedDataset:
 
 @dataclass(frozen=True)
 class VARXLaggedDataset:
-    """Aligned endogenous and exogenous predictors for GSEVARX."""
+    """Aligned endogenous and exogenous predictors for GSEVARX.
+
+    Attributes:
+        endogenous_predictors: Lagged endogenous predictors.
+        exogenous_predictors: Aligned external predictors.
+        responses: Prediction targets for each sample.
+        time_index: Time index associated with each sample.
+        series_index: Index of the source series for each sample.
+        exogenous_lags: Physical lags represented by the external predictors.
+        exogenous_layout: External source and lag identities, when provided."""
 
     endogenous_predictors: np.ndarray
     exogenous_predictors: np.ndarray
@@ -42,7 +58,13 @@ def construct_lagged_dataset(data: np.ndarray | list[np.ndarray], order: int) ->
     Predictors have shape ``[n_samples, order, n_vars]``. The lag axis follows
     the original GVAR repository convention: index 0 is the most distant lag
     ``t - order`` and index ``order - 1`` is the most recent lag ``t - 1``.
-    """
+
+    Args:
+        data: Input observations or a list of independent series.
+        order: Number of endogenous lags.
+
+    Returns:
+        LaggedDataset: Predictors, targets, and sample indices."""
     if order <= 0:
         raise ValueError("order must be positive")
 
@@ -59,6 +81,8 @@ def construct_lagged_dataset(data: np.ndarray | list[np.ndarray], order: int) ->
             raise ValueError("each time series must have shape [time, variables]")
         if series.shape[0] <= order:
             raise ValueError("each time series must be longer than order")
+        if not np.isfinite(series).all():
+            raise ValueError("time series must contain only finite predictors and responses")
         if expected_p is None:
             expected_p = series.shape[1]
         elif series.shape[1] != expected_p:
@@ -112,7 +136,20 @@ def construct_varx_lagged_dataset(
     Raw known-ahead leads require an explicit known_future_exog declaration;
     extended exog rows may cover these leads at the end of an endog block.
     Without such rows, end-of-block responses needing leads are trimmed.
-    """
+
+    Args:
+        endog: Endogenous observations or a list of independent series.
+        exog: External observations aligned with the endogenous series.
+        order: Number of endogenous lags.
+        exog_order: Largest external lag in the uniform-lag representation.
+        include_current_exog: Whether to include external values at the prediction time.
+        exog_features: Identities of already expanded external source-lag columns.
+        exog_names: Names of the raw external variables.
+        exog_lags: Physical lags requested for each external variable.
+        known_future_exog: External variables known ahead and allowed to use negative lags.
+
+    Returns:
+        VARXLaggedDataset: Aligned predictors, targets, and lag metadata."""
     if exog_features is not None or exog_lags is not None:
         if exog_order != 0 or not include_current_exog:
             raise ValueError("variable-specific inputs require exog_order=0 and include_current_exog=True")

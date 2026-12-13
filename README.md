@@ -64,6 +64,8 @@ Lag tensors are ordered oldest first: index `order - 1` is lag1. A list of indep
 
 `epoch_callback(epoch, model, metrics)` receives the refreshed deterministic mask after each epoch and can save checkpoint weights or evaluate a caller-defined validation set.
 
+Temporal smoothness uses each pair of adjacent times within a series once per epoch, including pairs split across mini-batches. The batch containing the later time evaluates both observations with the same weights and gates. Extra rows used for smoothness do not enter the prediction loss.
+
 ## GSE-VARX
 
 Endogenous inputs are predicted; external inputs only supply predictors. Both branches have Bernoulli structural gates with independent logits and separate L0 weights.
@@ -107,6 +109,8 @@ dataset = construct_varx_lagged_dataset(
 ```
 
 For `fit_gse_varx`, pass the same metadata as keyword arguments. Already-expanded columns can instead be identified by `ExogenousFeature` entries in an `ExogenousLayout`, passed as `exog_features`. Packed tensors have shape `[sample, 1, feature]`. Coefficient generators are independent for each physical lag and prediction target: a coefficient uses only selected external inputs at its own lag. This also applies to current and known-ahead inputs. Each physical source/lag feature has one gate per target, and source-level graphs aggregate selected routes. Missing source/lag combinations appear as NaN in dense views. External identities remain attached to the fitted result and coefficient evaluations.
+
+VARX checkpoints record the external lags and, for packed inputs, the ordered source and lag of every column. Loading a different layout raises an error. Older checkpoints lack this metadata, so loading them issues a warning and checks the available lag grouping indices. Verify the original column order and lags when using older weights.
 
 ### Validation and early stopping
 

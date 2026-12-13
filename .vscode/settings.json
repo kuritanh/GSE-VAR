@@ -1,17 +1,38 @@
 {
-  "latex-workshop.latex.recipe.default": "latexmk (LuaLaTeX)",
+  "latex-workshop.latex.recipe.default": "latexmk (project settings)",
   "latex-workshop.latex.build.enableMagicComments": false,
   "latex-workshop.latex.outDir": "%DIR%/build",
   "latex-workshop.latex.search.rootFiles.include": [
-    "materials/papers/main.tex"
+    "materials/papers/main.tex",
+    "materials/papers_en/main.tex"
   ],
+  "latex-workshop.view.pdf.viewer": "tab",
   "latex-workshop.latex.recipes": [
+    {
+      "name": "latexmk (project settings)",
+      "tools": ["latexmk-project-settings"]
+    },
     {
       "name": "latexmk (LuaLaTeX)",
       "tools": ["latexmk-lualatex"]
     }
   ],
   "latex-workshop.latex.tools": [
+    {
+      "name": "latexmk-project-settings",
+      "command": "latexmk",
+      "args": [
+        "-cd",
+        "-r",
+        "%DIR%/.latexmkrc",
+        "-synctex=1",
+        "-interaction=nonstopmode",
+        "-file-line-error",
+        "-halt-on-error",
+        "-outdir=%OUTDIR%",
+        "%DOC%"
+      ]
+    },
     {
       "name": "latexmk-lualatex",
       "command": "latexmk",

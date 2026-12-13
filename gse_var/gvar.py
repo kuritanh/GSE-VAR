@@ -11,15 +11,21 @@ from .data import construct_lagged_dataset
 from .models import AggregationName, LagwiseMLP, GSEVAR
 from .training import (
     SmoothnessMode,
-    _iter_batches,
+    _training_batches,
     _resolve_device,
     _to_torch_dataset,
-    temporal_smoothness_penalty,
+    _smoothness_losses,
 )
 
 
 class GVARModel(nn.Module):
-    """Ungated GVAR baseline with independent lagwise coefficient generators."""
+    """Ungated GVAR baseline with independent lagwise coefficient generators.
+
+    Args:
+        num_vars: Number of endogenous variables.
+        order: Number of endogenous lags.
+        hidden_layer_size: Number of units in each hidden layer.
+        num_hidden_layers: Number of hidden layers."""
     def __init__(self, num_vars, order, hidden_layer_size, num_hidden_layers=1):
         super().__init__()
         self.num_vars, self.order = num_vars, order
@@ -29,6 +35,9 @@ class GVARModel(nn.Module):
         self.register_parameter("intercept", None)
 
     def forward(self, inputs):
+        """Evaluate the model on the supplied input tensors."""
+        if inputs.ndim != 3 or inputs.shape[1:] != (self.order, self.num_vars):
+            raise ValueError(f"expected inputs shape [batch, {self.order}, {self.num_vars}]")
         coefficients = self.coeff_net(inputs).reshape(-1, self.order, self.num_vars, self.num_vars)
         return torch.einsum("bkij,bkj->bi", coefficients, inputs), coefficients
 
@@ -37,6 +46,28 @@ class GVARModel(nn.Module):
 
 @dataclass(frozen=True)
 class GVARBaselineTrainingConfig:
+    """Configure GVAR baseline training.
+
+    Attributes:
+        order: Number of endogenous lags.
+        hidden_layer_size: Number of units in each hidden layer.
+        num_hidden_layers: Number of hidden layers.
+        max_epochs: Maximum number of training epochs.
+        batch_size: Number of samples per batch.
+        learning_rate: Learning rate for model parameters.
+        lambda_coeff: Weight of the coefficient penalty.
+        elastic_net_alpha: Mixing parameter for coefficient regularization.
+        lambda_smooth: Weight of the temporal coefficient-smoothness penalty.
+        coefficient_weight_decay: Weight of coefficient-generator parameter decay.
+        seed: Random seed, or None to leave random generators unseeded.
+        shuffle: Whether to shuffle training samples each epoch.
+        causal_threshold: Threshold used to construct the estimated graph.
+        strength_aggregation: Aggregation used to summarize coefficient strengths.
+        smoothness_mode: Form of temporal smoothness penalty.
+        smoothness_eps: Stabilizer for relative smoothness.
+        verbose: Controls training progress output.
+        log_every: Number of epochs between progress reports.
+        device: PyTorch device, or None to select the default device."""
     order: int
     hidden_layer_size: int
     num_hidden_layers: int = 1
@@ -60,6 +91,14 @@ class GVARBaselineTrainingConfig:
 
 @dataclass
 class GVARBaselineFitResult:
+    """Store the fitted GVAR baseline and its training results.
+
+    Attributes:
+        model: Model instance. When optional, a new model is constructed if omitted.
+        history: Training metrics recorded by epoch.
+        coeffs: Coefficient values.
+        causal_strength: Estimated strength for each target-source pair.
+        causal_graph: Estimated binary graph."""
     model: GVARModel
     history: dict[str, list[float]] = field(default_factory=dict)
     coeffs: np.ndarray | None = None
@@ -68,6 +107,8 @@ class GVARBaselineFitResult:
 
 
 def _validate_config(config: GVARBaselineTrainingConfig) -> None:
+    if config.batch_size <= 0:
+        raise ValueError("batch_size must be positive")
     if config.lambda_coeff < 0:
         raise ValueError("lambda_coeff must be non-negative")
     if config.lambda_smooth < 0:
@@ -118,34 +159,26 @@ def _epoch(
         "coeff": torch.zeros((), device=device),
         "smooth": torch.zeros((), device=device),
     }
-    n_batches = 0
+    samples = 0
     use_smoothness = config.lambda_smooth != 0
 
-    for batch_idx in _iter_batches(
-        dataset.predictors.shape[0],
-        config.batch_size,
-        shuffle=config.shuffle,
-        rng=rng,
-        device=device,
-    ):
-        inputs = dataset.predictors[batch_idx]
+    for batch_idx, forward_idx, pairs in _training_batches(dataset, config, rng, use_smoothness):
+        inputs = dataset.predictors[forward_idx]
         targets = dataset.responses[batch_idx]
 
         preds, coeffs = model(inputs)
-        mse = criterion(preds, targets)
+        mse = criterion(preds[:len(targets)], targets)
         coeff_penalty = _coefficient_penalty(
-            coeffs,
+            coeffs[:len(targets)],
             lam=config.lambda_coeff,
             alpha=config.elastic_net_alpha,
         )
         if use_smoothness:
             time_index = dataset.time_index[batch_idx]
-            smooth = config.lambda_smooth * temporal_smoothness_penalty(
-                coeffs,
-                time_index,
-                mode=config.smoothness_mode,
-                eps=config.smoothness_eps,
+            penalty, _ = _smoothness_losses(
+                coeffs, time_index, config.smoothness_mode, config.smoothness_eps, pairs,
             )
+            smooth = config.lambda_smooth * penalty
         else:
             smooth = mse.new_zeros(())
 
@@ -155,16 +188,14 @@ def _epoch(
         loss.backward()
         optimizer.step()
 
-        totals["loss"] = totals["loss"] + loss.detach()
-        totals["mse"] = totals["mse"] + mse.detach()
-        totals["coeff"] = totals["coeff"] + coeff_penalty.detach()
-        totals["smooth"] = totals["smooth"] + smooth.detach()
-        n_batches += 1
+        count = len(targets)
+        totals["loss"] += loss.detach() * count
+        totals["mse"] += mse.detach() * count
+        totals["coeff"] += coeff_penalty.detach() * count
+        totals["smooth"] += smooth.detach() * count
+        samples += count
 
-    return {
-        key: float((value / max(n_batches, 1)).detach().cpu())
-        for key, value in totals.items()
-    }
+    return {key: float((value / samples).cpu()) for key, value in totals.items()}
 
 
 @torch.no_grad()
@@ -193,6 +224,8 @@ def _infer(
 
     coeffs_t = torch.cat(coeffs_all, dim=0)
     strength_t = model.coefficient_strength(coeffs_t, aggregation=config.strength_aggregation)
+    if not torch.isfinite(coeffs_t).all() or not torch.isfinite(strength_t).all():
+        raise FloatingPointError("non-finite GVAR coefficients or causal strength")
     graph_t = (strength_t > config.causal_threshold).to(torch.int64)
     return coeffs_t.numpy(), strength_t.numpy(), graph_t.numpy()
 
@@ -232,7 +265,15 @@ def fit_gvar(
     config: GVARBaselineTrainingConfig,
     model: GVARModel | None = None,
 ) -> GVARBaselineFitResult:
-    """Fit the original GVAR-style baseline without NGC causal gates."""
+    """Fit the original GVAR-style baseline without NGC causal gates.
+
+    Args:
+        data: Input observations or a list of independent series.
+        config: Training settings.
+        model: Model instance. When optional, a new model is constructed if omitted.
+
+    Returns:
+        GVARBaselineFitResult: Fitted model, training history, coefficients, and graph."""
     _validate_config(config)
 
     if config.seed is not None:
@@ -253,6 +294,8 @@ def fit_gvar(
         )
     elif not isinstance(model, GVARModel):
         raise ValueError("fit_gvar expects a GVARModel")
+    if (model.num_vars, model.order) != (num_vars, config.order):
+        raise ValueError("model dimensions/order do not match data and config")
     model.to(device)
 
     optimizer = _make_optimizer(config, model)
@@ -270,6 +313,8 @@ def fit_gvar(
             device=device,
             rng=rng,
         )
+        if not all(np.isfinite(value) for value in metrics.values()):
+            raise FloatingPointError(f"non-finite GVAR training loss at epoch {epoch}")
         for key, value in metrics.items():
             history[key].append(value)
         _log_epoch(epoch, config, metrics, model, dataset)

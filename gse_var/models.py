@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import math
+import warnings
 from typing import Literal
 
 import torch
@@ -20,7 +22,13 @@ class LagwiseMLP(nn.Module):
 
     This class is retained for compatibility with the existing GVAR baseline.
     The gated GSE-VAR model uses :class:`TargetLagwiseMLP` instead.
-    """
+
+    Args:
+        num_lags: Number of lag-specific networks.
+        input_dim: Number of input features per lag.
+        hidden_dim: Number of units in each hidden layer.
+        output_dim: Number of outputs per lag.
+        num_hidden_layers: Number of hidden layers."""
 
     def __init__(
         self,
@@ -53,12 +61,14 @@ class LagwiseMLP(nn.Module):
         self.reset_parameters()
 
     def reset_parameters(self) -> None:
+        """Reset the parameters to their initial values."""
         for weight, bias in zip(self.weights, self.biases):
             for lag_idx in range(self.num_lags):
                 nn.init.xavier_normal_(weight[lag_idx])
             nn.init.constant_(bias, 0.1)
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+        """Evaluate the model on the supplied input tensors."""
         activations = inputs
         final_layer = len(self.weights) - 1
         for layer_idx, (weight, bias) in enumerate(
@@ -82,7 +92,14 @@ class TargetLagwiseMLP(nn.Module):
 
     Hidden layers use Xavier initialization; the output layer starts at zero.
     The owning model sets the most recent endogenous diagonal to one.
-    """
+
+    Args:
+        num_lags: Number of lag-specific networks.
+        num_targets: Number of prediction targets.
+        input_dim: Number of input features per lag.
+        hidden_dim: Number of units in each hidden layer.
+        output_dim: Number of outputs per lag.
+        num_hidden_layers: Number of hidden layers."""
 
     def __init__(
         self,
@@ -136,6 +153,7 @@ class TargetLagwiseMLP(nn.Module):
         self.reset_parameters()
 
     def reset_parameters(self) -> None:
+        """Reset the parameters to their initial values."""
         for weight, bias in zip(self.weights[:-1], self.biases[:-1]):
             for lag_idx in range(self.num_lags):
                 for target_idx in range(self.num_targets):
@@ -145,6 +163,7 @@ class TargetLagwiseMLP(nn.Module):
         nn.init.zeros_(self.biases[-1])
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+        """Evaluate the model on the supplied input tensors."""
         if inputs.ndim != 4:
             raise ValueError(
                 "inputs must have shape [batch, lag, target, feature]"
@@ -176,7 +195,12 @@ class PackedLagwiseMLP(nn.Module):
 
     Keep the public packed feature order while restricting each network to
     the features at its own lag, including current and known-ahead inputs.
-    """
+
+    Args:
+        layout: Ordered external feature identities and lags.
+        num_targets: Number of prediction targets.
+        hidden_dim: Number of units in each hidden layer.
+        num_hidden_layers: Number of hidden layers."""
 
     def __init__(self, layout: ExogenousLayout, num_targets: int,
                  hidden_dim: int, num_hidden_layers: int) -> None:
@@ -198,10 +222,12 @@ class PackedLagwiseMLP(nn.Module):
         self.register_buffer("packed_order", torch.argsort(torch.tensor(feature_order)))
 
     def reset_parameters(self) -> None:
+        """Reset the parameters to their initial values."""
         for network in self.lag_networks:
             network.reset_parameters()
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+        """Evaluate the model on the supplied input tensors."""
         expected = (1, self.num_targets, self.num_features)
         if inputs.ndim != 4 or inputs.shape[1:] != expected:
             raise ValueError(
@@ -257,7 +283,13 @@ class GSEVAR(nn.Module):
     It is not part of the coefficient tensor or the causal graph.
     With initially open gates, initial predictions copy the most recent
     observation: only that lag's coefficient diagonal starts at one.
-    """
+
+    Args:
+        num_vars: Number of endogenous variables.
+        order: Number of endogenous lags.
+        hidden_layer_size: Number of units in each hidden layer.
+        num_hidden_layers: Number of hidden layers.
+        gate_probability_init: Initial probability that a gate is open."""
 
     def __init__(
         self,
@@ -278,6 +310,7 @@ class GSEVAR(nn.Module):
             raise ValueError("gate_probability_init must be strictly between 0 and 1")
         self.num_vars = num_vars
         self.order = order
+        self.gate_probability_init = gate_probability_init
         self.hidden_layer_size = hidden_layer_size
         self.num_hidden_layers = num_hidden_layers
         self.coeff_net = TargetLagwiseMLP(order, num_vars, num_vars, hidden_layer_size,
@@ -291,22 +324,28 @@ class GSEVAR(nn.Module):
 
     @property
     def gate_probabilities(self):
+        """Return the gate selection probabilities."""
         return self.gate_logits.sigmoid()
 
     @property
     def gate_logits_by_branch(self):
+        """Return the gate logits indexed by model branch."""
         return {"endogenous": self.gate_logits}
 
     @torch.no_grad()
     def update_causal_gate_(self):
+        """Update the deterministic binary gate from the logits."""
         self.causal_gate.copy_((self.gate_logits >= 0).to(self.causal_gate.dtype))
         return self.causal_gate
 
     def reset_parameters(self) -> None:
+        """Reset the parameters to their initial values."""
         self.coeff_net.reset_parameters()
         nn.init.ones_(self.coeff_net.biases[-1][-1].diagonal())
         with torch.no_grad():
             self.intercept.zero_()
+            self.gate_logits.fill_(_logit(self.gate_probability_init))
+            self.update_causal_gate_()
 
     def _add_intercept(self, predictions: torch.Tensor) -> torch.Tensor:
         return predictions + self.intercept
@@ -315,6 +354,7 @@ class GSEVAR(nn.Module):
         self,
         inputs: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Evaluate the model on the supplied input tensors."""
         _, coeffs, _, _ = self._coefficient_components(inputs)
         preds = torch.einsum("bkij,bkj->bi", coeffs, inputs)
         return self._add_intercept(preds), coeffs
@@ -486,7 +526,18 @@ class GSEVARX(nn.Module):
     unit gates, with zero exogenous coefficients and a zero intercept.
     Packed external features are grouped by physical lag internally, with
     independent coefficient generators for every lag and target.
-    """
+
+    Args:
+        num_endogenous: Number of endogenous variables.
+        num_exogenous: Number of external variables or packed features.
+        order: Number of endogenous lags.
+        exog_order: Largest external lag in the uniform-lag representation.
+        include_current_exog: Whether to include external values at the prediction time.
+        hidden_layer_size: Number of units in each hidden layer.
+        num_hidden_layers: Number of hidden layers.
+        gate_probability_init: Initial probability that a gate is open.
+        exogenous_gate_probability_init: Initial external gate probability.
+        exogenous_layout: External source and lag identities, when provided."""
 
     def __init__(
         self,
@@ -524,6 +575,8 @@ class GSEVARX(nn.Module):
 
         self.num_endogenous = num_endogenous
         self.num_exogenous = num_exogenous
+        self.gate_probability_init = gate_probability_init
+        self.exogenous_gate_probability_init = exogenous_gate_probability_init
         self.order = order
         self.exog_order = exog_order
         self.include_current_exog = include_current_exog
@@ -533,6 +586,15 @@ class GSEVARX(nn.Module):
         ):
             raise ValueError("exogenous_layout requires one packed term and matching feature count")
         self.exogenous_layout = exogenous_layout
+        # Keep state_dict tensor-only for the NumPy checkpoint format.
+        identity = (
+            {"lags": self.exogenous_lags}
+            if exogenous_layout is None else
+            {"features": [(f.source, int(f.lag), f.known_ahead)
+                          for f in exogenous_layout.features]}
+        )
+        encoded = json.dumps(identity, separators=(",", ":")).encode("utf-8")
+        self.register_buffer("_exogenous_identity", torch.tensor(list(encoded), dtype=torch.uint8))
         self.hidden_layer_size = hidden_layer_size
         self.num_hidden_layers = num_hidden_layers
 
@@ -568,20 +630,53 @@ class GSEVARX(nn.Module):
         self.update_causal_gates_()
 
     @property
+    def exogenous_lags(self) -> tuple[int, ...]:
+        """Return the physical lags used by external inputs."""
+        if self.exogenous_layout is not None:
+            return tuple(int(lag) for lag in self.exogenous_layout.lags)
+        return tuple(range(self.exog_order, -1 if self.include_current_exog else 0, -1))
+
+    def _load_from_state_dict(self, state_dict, prefix, *args):
+        """Reject incompatible layouts before copying weights, even in a parent module."""
+        key = prefix + "_exogenous_identity"
+        identity = state_dict.get(key)
+        if identity is not None and not torch.equal(identity.cpu(), self._exogenous_identity.cpu()):
+            raise RuntimeError("Checkpoint exogenous features, order or lags differ from the model")
+        # Old checkpoints stored the packing indices but no feature identities.
+        # An incompatible index would silently connect different physical lags.
+        net_prefix = prefix + "exogenous_coeff_net."
+        for name, expected in self.exogenous_coeff_net.named_buffers():
+            incoming = state_dict.get(net_prefix + name)
+            if incoming is not None and not torch.equal(incoming.cpu(), expected.cpu()):
+                raise RuntimeError("Checkpoint exogenous lag grouping differs from the model")
+        if identity is None:
+            warnings.warn(
+                "Legacy checkpoint lacks exogenous feature identities. Verify the original "
+                "column order and physical lags before using these weights.",
+                UserWarning, stacklevel=3,
+            )
+            state_dict[key] = self._exogenous_identity
+        super()._load_from_state_dict(state_dict, prefix, *args)
+
+    @property
     def endogenous_gate_probabilities(self):
+        """Return endogenous gate selection probabilities."""
         return self.endogenous_gate_logits.sigmoid()
 
     @property
     def exogenous_gate_probabilities(self):
+        """Return external gate selection probabilities."""
         return self.exogenous_gate_logits.sigmoid()
 
     @property
     def gate_logits_by_branch(self):
+        """Return the gate logits indexed by model branch."""
         return {"endogenous": self.endogenous_gate_logits,
                 "exogenous": self.exogenous_gate_logits}
 
     @torch.no_grad()
     def update_causal_gates_(self):
+        """Update both deterministic binary gates from their logits."""
         self.endogenous_gate.copy_((self.endogenous_gate_logits >= 0).to(self.endogenous_gate.dtype))
         self.exogenous_gate.copy_((self.exogenous_gate_logits >= 0).to(self.exogenous_gate.dtype))
 
@@ -611,11 +706,15 @@ class GSEVARX(nn.Module):
         return prediction, coefficients, mismatches
 
     def reset_parameters(self) -> None:
+        """Reset the parameters to their initial values."""
         self.endogenous_coeff_net.reset_parameters()
         self.exogenous_coeff_net.reset_parameters()
         nn.init.ones_(self.endogenous_coeff_net.biases[-1][-1].diagonal())
         with torch.no_grad():
             self.intercept.zero_()
+            self.endogenous_gate_logits.fill_(_logit(self.gate_probability_init))
+            self.exogenous_gate_logits.fill_(_logit(self.exogenous_gate_probability_init))
+            self.update_causal_gates_()
 
     def _add_intercept(self, predictions: torch.Tensor) -> torch.Tensor:
         return predictions + self.intercept
@@ -708,6 +807,7 @@ class GSEVARX(nn.Module):
         endogenous_inputs: torch.Tensor,
         exogenous_inputs: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Evaluate the model on the supplied input tensors."""
         self._validate_inputs(endogenous_inputs, exogenous_inputs)
         _, endogenous_coefficients, _, _ = self._branch_coefficients(
             endogenous_inputs,
@@ -817,12 +917,14 @@ class GSEVARX(nn.Module):
     def endogenous_graph_from_gate(
         self,
     ) -> torch.Tensor:
+        """Return the endogenous graph selected by the gates."""
         return self.endogenous_gate.ne(0).any(dim=0).to(torch.int64)
 
     @torch.no_grad()
     def exogenous_graph_from_gate(
         self,
     ) -> torch.Tensor:
+        """Return the external graph selected by the gates."""
         if self.exogenous_layout is None:
             selected = self.exogenous_gate.ne(0).any(dim=0)
         else:
@@ -837,6 +939,7 @@ class GSEVARX(nn.Module):
         coefficients: torch.Tensor,
         aggregation: AggregationName = "max",
     ) -> torch.Tensor:
+        """Aggregate coefficient magnitudes across observations and lags."""
         return GSEVAR.coefficient_strength(
             coefficients,
             aggregation=aggregation,

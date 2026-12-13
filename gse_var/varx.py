@@ -13,7 +13,7 @@ from .data import VARXLaggedDataset, construct_varx_lagged_dataset
 from .models import GSEVARX
 from .exogenous import ExogenousLayout
 from .training import (
-    GSEVARTrainingConfig, _iter_batches, _make_optimizer, _resolve_device,
+    GSEVARTrainingConfig, _training_batches, _make_optimizer, _resolve_device,
     _validate_config, _smoothness_losses, _adam_disarm_step,
 )
 
@@ -25,7 +25,18 @@ class GSEVARXTrainingConfig(GSEVARTrainingConfig):
 
     ``None`` exogenous overrides inherit the corresponding endogenous value.
     Each packed feature represents one physical source/lag selection route.
-    """
+
+    Attributes:
+        exog_order: Largest external lag in the uniform-lag representation.
+        include_current_exog: Whether to include external values at the prediction time.
+        lambda_l0_exog: External gate-selection weight, or None to inherit the endogenous weight.
+        lambda_smooth_exog: External smoothness weight, or None to inherit the endogenous weight.
+        lambda_jacobian_exog: External Jacobian penalty weight, or None to inherit the endogenous weight.
+        exogenous_gate_probability_init: Initial external gate probability.
+        early_stopping: Whether to stop training using validation loss.
+        early_stopping_patience: Number of validation checks allowed without sufficient improvement.
+        early_stopping_min_delta: Minimum improvement that resets the patience counter.
+        restore_best_weights: Whether to restore the best validation state after early stopping."""
     exog_order: int = 0
     include_current_exog: bool = True
     lambda_l0_exog: float | None = None
@@ -40,6 +51,26 @@ class GSEVARXTrainingConfig(GSEVARTrainingConfig):
 
 @dataclass
 class GSEVARXFitResult:
+    """Store the fitted GSE-VARX model and its training results.
+
+    Attributes:
+        model: Model instance. When optional, a new model is constructed if omitted.
+        history: Training metrics recorded by epoch.
+        endogenous_coeffs: Endogenous coefficient values.
+        exogenous_coeffs: External coefficient values.
+        endogenous_strength: Endogenous coefficient strengths.
+        exogenous_strength: External coefficient strengths.
+        endogenous_graph: Selected endogenous relationships.
+        exogenous_graph: Selected external relationships.
+        exogenous_lags: Physical lags represented by the external predictors.
+        exogenous_layout: External source and lag identities, when provided.
+        endogenous_names: Names of the endogenous variables, when supplied.
+        exogenous_term_graph: Selected external source-lag relationships.
+        best_epoch: Epoch with the lowest validation loss.
+        best_validation_mse: Lowest validation mean squared error.
+        epochs_trained: Number of completed training epochs.
+        early_stopped: Whether training stopped early.
+        stopped_epoch: Final epoch when early stopping occurred."""
     model: GSEVARX
     history: dict[str, list[float]] = field(default_factory=dict)
     endogenous_coeffs: np.ndarray | None = None
@@ -60,24 +91,29 @@ class GSEVARXFitResult:
 
     @property
     def intercept(self) -> np.ndarray:
+        """Return the fitted model intercept."""
         return self.model.intercept.detach().cpu().numpy().copy()
 
     @property
     def exogenous_source_names(self):
+        """Return the names of the external sources."""
         return None if self.exogenous_layout is None else self.exogenous_layout.sources
 
     @property
     def exogenous_gate_by_lag(self):
+        """Return external gates organized by physical lag and source."""
         gate = self.model.exogenous_gate.detach().cpu().numpy()
         return gate if self.exogenous_layout is None else self.exogenous_layout.gate_by_lag(gate)
 
     @property
     def exogenous_graph_by_lag(self):
+        """Return the external graph organized by physical lag and source."""
         gate = self.exogenous_gate_by_lag
         return np.where(np.isfinite(gate), (gate != 0).astype(float), np.nan)
 
     @property
     def exogenous_coeffs_by_lag(self):
+        """Return external coefficients organized by physical lag and source."""
         if self.exogenous_coeffs is None:
             return None
         return (self.exogenous_coeffs if self.exogenous_layout is None else
@@ -239,23 +275,24 @@ def _validation_mse(
     return value
 
 
-def _masked_losses(model, y, x, targets, times, masks, config):
+def _masked_losses(model, y, x, targets, times, masks, config, pairs=None):
     smooth_weights = (config.lambda_smooth, _resolved(config.lambda_smooth_exog, config.lambda_smooth))
     jacobian_weights = (config.lambda_jacobian, _resolved(config.lambda_jacobian_exog, config.lambda_jacobian))
     prediction, coefficients, mismatches = model.forward_with_masks(
         y, x, masks["endogenous"], masks["exogenous"],
         need_mismatch=any(jacobian_weights))
-    error = (prediction - targets).square()
+    error = (prediction[:len(targets)] - targets).square()
     mse = error.mean()
     scores = error.detach().mean(dim=0) / model.num_endogenous
     smooth, jacobian = mse.new_zeros(()), mse.new_zeros(())
     for c, mismatch, sw, jw in zip(coefficients, mismatches, smooth_weights, jacobian_weights):
         if sw:
-            scalar, target_scores = _smoothness_losses(c, times, config.smoothness_mode, config.smoothness_eps)
+            scalar, target_scores = _smoothness_losses(
+                c, times, config.smoothness_mode, config.smoothness_eps, pairs)
             smooth = smooth + sw * scalar
             scores = scores + sw * target_scores
         if jw:
-            squared = mismatch.square()
+            squared = mismatch[:len(targets)].square()
             jacobian = jacobian + jw * squared.mean()
             scores = scores + jw * squared.detach().mean(dim=(0, 1, 3)) / model.num_endogenous
     return dict(mse=mse, smooth=smooth, jacobian=jacobian), scores
@@ -265,11 +302,12 @@ def _epoch(model, dataset, config, optimizer, rng, generator):
     model.train()
     totals = {}
     samples = 0
-    for indices in _iter_batches(len(dataset.responses), config.batch_size,
-                                  config.shuffle, rng, dataset.responses.device):
-        y, x = dataset.endogenous_predictors[indices], dataset.exogenous_predictors[indices]
+    use_smoothness = config.lambda_smooth or config.lambda_smooth_exog
+    for indices, forward_indices, pairs in _training_batches(dataset, config, rng, use_smoothness):
+        y = dataset.endogenous_predictors[forward_indices]
+        x = dataset.exogenous_predictors[forward_indices]
         targets, times = dataset.responses[indices], dataset.time_index[indices]
-        evaluate = lambda masks: _masked_losses(model, y, x, targets, times, masks, config)
+        evaluate = lambda masks: _masked_losses(model, y, x, targets, times, masks, config, pairs)
         metrics = _adam_disarm_step(model, evaluate,
             {"endogenous": config.lambda_l0,
              "exogenous": _resolved(config.lambda_l0_exog, config.lambda_l0)},
@@ -414,7 +452,22 @@ def fit_gse_varx(
     min_delta controls patience resets, not which minimum-MSE state is saved.
     No automatic split, standardization, or validation-to-training concatenation
     is performed; chronological splits and observed context are caller-owned.
-    """
+
+    Args:
+        endog: Endogenous observations or a list of independent series.
+        exog: External observations aligned with the endogenous series.
+        config: Training settings.
+        model: Model instance. When optional, a new model is constructed if omitted.
+        exog_features: Identities of already expanded external source-lag columns.
+        exog_names: Names of the raw external variables.
+        exog_lags: Physical lags requested for each external variable.
+        known_future_exog: External variables known ahead and allowed to use negative lags.
+        endog_names: Names of the endogenous variables.
+        validation_data: Validation dataset or aligned endogenous and external observations.
+        epoch_callback: Optional callback invoked after each training epoch.
+
+    Returns:
+        GSEVARXFitResult: Fitted model, training history, coefficients, and graphs."""
     _validate_varx_config(config)
     if config.early_stopping and validation_data is None:
         raise ValueError("early_stopping=True requires explicit validation_data")

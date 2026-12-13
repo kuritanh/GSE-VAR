@@ -13,7 +13,13 @@ class ExogenousFeature:
 
     ``label`` labels the original source, not a particular lag. Calendar leads
     may be declared known ahead; this declaration is not proof of exogeneity.
-    """
+
+    Attributes:
+        source: Name of the original external variable.
+        lag: Physical lag. Negative values denote known-ahead inputs.
+        label: Optional display label for the source.
+        known_ahead: Whether the source is known ahead of the prediction time.
+        kind: Optional category for the source."""
 
     source: str
     lag: int = 0
@@ -26,6 +32,8 @@ class ExogenousFeature:
             raise ValueError("feature source must be a nonempty string")
         if isinstance(self.lag, bool) or not isinstance(self.lag, Integral):
             raise ValueError("feature lag must be an integer")
+        if not isinstance(self.known_ahead, bool):
+            raise ValueError("known_ahead must be a bool")
         if self.lag < 0 and not self.known_ahead:
             raise ValueError("negative lags require known_ahead=True")
         if self.label is not None and (not isinstance(self.label, str) or not self.label):
@@ -39,7 +47,9 @@ class ExogenousLayout:
     Neural inputs remain packed: ``[sample, 1, feature]``. Source-level groups
     and dense lag views are derived from the same identities, without parsing
     column names or changing the coefficient generator.
-    """
+
+    Attributes:
+        features: Ordered external source-lag identities."""
 
     features: tuple[ExogenousFeature, ...]
 
@@ -57,24 +67,29 @@ class ExogenousLayout:
 
     @property
     def sources(self) -> tuple[str, ...]:
+        """Return the original external source names."""
         return tuple(dict.fromkeys(f.source for f in self.features))
 
     @property
     def labels(self) -> tuple[str, ...]:
+        """Return display labels for external sources."""
         return tuple(next((f.label for f in self.features if f.source == s and f.label), s)
                      for s in self.sources)
 
     @property
     def lags(self) -> np.ndarray:
+        """Return the distinct physical external lags."""
         return np.asarray(sorted({f.lag for f in self.features}, reverse=True), dtype=np.int64)
 
     @property
     def groups(self) -> tuple[tuple[int, ...], ...]:
+        """Return feature indices grouped by physical lag."""
         return tuple(tuple(i for i, f in enumerate(self.features) if f.source == s)
                      for s in self.sources)
 
     @property
     def mask(self) -> np.ndarray:
+        """Return the source-lag availability mask."""
         mask = np.zeros((len(self.lags), len(self.sources)), dtype=bool)
         lag_index = {int(l): i for i, l in enumerate(self.lags)}
         source_index = {s: i for i, s in enumerate(self.sources)}
@@ -110,6 +125,13 @@ class ExogenousLayout:
 
 
 def as_exogenous_layout(features) -> ExogenousLayout:
+    """As exogenous layout.
+
+    Args:
+        features: Ordered external source-lag identities.
+
+    Returns:
+        ExogenousLayout: Validated external feature layout."""
     return features if isinstance(features, ExogenousLayout) else ExogenousLayout(tuple(features))
 
 
