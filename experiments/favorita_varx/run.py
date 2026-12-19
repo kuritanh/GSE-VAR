@@ -101,7 +101,7 @@ def launch(project, data_path, config, devices, output=None, methods=METHODS):
         sources[path.relative_to(source_root).as_posix()] = path.read_text(encoding='utf-8')
     spec = dict(schema=1, config=config, data_sha256=fingerprint(data_path), software=software(),
                 sources_sha256=digest(sources))
-    study = Path(output) if output else project/'results/15_FavoritaVARX'/f"{config['mode']}_{digest(spec)[:16]}"
+    study = Path(output) if output else project/'results/favorita_varx'/f"{config['mode']}_{digest(spec)[:16]}"
     study = study.resolve()
     study.mkdir(parents=True, exist_ok=True)
     manifest = study/'manifest.json'

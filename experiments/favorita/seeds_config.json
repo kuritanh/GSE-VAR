@@ -1,0 +1,19 @@
+{
+  "seeds": [43, 44, 45, 46, 47],
+  "tuning_seed": 42,
+  "order": 7,
+  "checkpoint_selection": "minimum_validation_mse",
+  "check_every": 100,
+  "early_check_every": 20,
+  "early_check_until": 200,
+  "GSE-VAR": {
+    "hidden": 8, "layers": 1, "epochs": 3000,
+    "lr": 0.003, "gate_lr": 0.03, "budget": 2.0,
+    "smooth": 0.01, "decay": 0.001, "probability_init": 0.5
+  },
+  "cMLP": {
+    "hidden": 100, "layers": 1, "epochs": 10000,
+    "lr": 0.01, "lambda_ngc": 0.1, "ridge": 0.01,
+    "regularizer": "hierarchical_group_lasso", "optimizer": "ista"
+  }
+}

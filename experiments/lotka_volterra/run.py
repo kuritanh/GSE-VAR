@@ -153,7 +153,7 @@ def launch(project, mode='full', devices=('cuda:0', 'cuda:1'), output=None,
     for device in devices:
         environment(device)
     spec, sources = study_identity(config)
-    path = Path(output).resolve() if output else project/'results/14_LotkaVolterra'/f'{mode}_{digest(spec)[:16]}'
+    path = Path(output).resolve() if output else project/'results/lotka_volterra'/f'{mode}_{digest(spec)[:16]}'
     path.mkdir(parents=True, exist_ok=True)
     with study_lock(path):
         manifest = path/'manifest.json'
@@ -257,7 +257,7 @@ def main():
         from .report import aggregate
         aggregate(args.study)
     elif args.action == 'bundle':
-        destination = args.output or args.project/'results/14_LotkaVolterra/lotka_volterra_selected.zip'
+        destination = args.output or args.project/'results/_bundles/lotka_volterra/lotka_volterra_selected.zip'
         print(bundle(args.project, destination, download=not args.offline))
     else:
         print(launch(args.project, args.mode, args.devices, args.output, args.retry_failed,

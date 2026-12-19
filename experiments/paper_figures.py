@@ -9,7 +9,6 @@ import numpy as np
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
-from matplotlib.lines import Line2D
 from .shared import score_metrics
 from .lorenz96.run import path_metrics
 
@@ -82,11 +81,11 @@ def favorita_path_diagram(data,output):
 
 def render(project,archive=None,favorita=None,output=None,cmlp=None):
     project=Path(project)
-    out=Path(output) if output else project/'thesis/figures'
+    out=Path(output) if output else project/'results/figures'
     out.mkdir(parents=True,exist_ok=True)
     archive=Path(archive) if archive else project/'results_lightweight.zip'
-    favorita=Path(favorita) if favorita else project/'results/11_Favorita/11_Favorita.zip'
-    cmlp=Path(cmlp) if cmlp else project/'results/11_Favorita_cMLP/full_756d4410363d9050.zip'
+    favorita=Path(favorita) if favorita else project/'results/favorita/base/11_Favorita.zip'
+    cmlp=Path(cmlp) if cmlp else project/'results/favorita/cmlp/full_756d4410363d9050.zip'
     records=[];paths=[];graphs={};truths={}
     with zipfile.ZipFile(archive) as z:
         for method in METHODS[:2]:
@@ -136,32 +135,6 @@ def render(project,archive=None,favorita=None,output=None,cmlp=None):
                 ax.tick_params(labelsize=8)
             axes[row,0].set_ylabel(f'T = {length}\nTarget')
         save(fig,out,'lorenz_structures')
-        index=json.loads(z.read('13_LinearVAR/main_index.json'))
-        methods=('GSE-DisARM','GVAR','Linear-VAR');saved={};data={}
-        for length in (250,500):
-            for method in methods:
-                e=next(v for v in index if v['T']==length and v['replicate']==0 and v['method']==method)
-                saved[length,method]=arrays(z,'13_LinearVAR/'+e['result'])
-                data[length]=arrays(z,'13_LinearVAR/'+e['dataset'])
-        mask=~np.eye(4,dtype=bool)
-        limit=max(np.max(np.abs(v['coefficients'][:,:,mask])) for v in saved.values())
-        limit=max(limit,max(np.max(np.abs(v['true_standardized'][mask])) for v in data.values()))*1.08
-        fig,axes=plt.subplots(2,3,figsize=(11,5.5),layout='constrained')
-        for row,length in enumerate((250,500)):
-            truth=data[length]['true_standardized'];pairs=list(zip(*np.where(mask&(truth!=0))))
-            colors=['#3E1586','#D55E00','#087F8C','#2F73B8']
-            for ax,method in zip(axes[row],methods):
-                c=saved[length,method]['coefficients'][:,0]
-                for i,j in zip(*np.where(mask&(truth==0))):ax.plot(c[:,i,j],color='#999999',lw=.65)
-                for (i,j),color in zip(pairs,colors):
-                    ax.plot(c[:,i,j],color=color,lw=.85);ax.axhline(truth[i,j],color=color,ls='--',lw=.7)
-                ax.set(title=f'T = {length}: {LABEL[method]}',ylim=(-limit,limit),xlabel='Time index');ax.grid(alpha=.15)
-            axes[row,0].set_ylabel('Effective coefficient')
-        names=['x','w','y','z']
-        handles=[Line2D([],[],color=color,label=f'{names[j]} -> {names[i]}') for (i,j),color in zip(pairs,colors)]
-        handles += [Line2D([],[],color='#999999',label='Non-edges'),Line2D([],[],color='black',ls='--',label='True coefficient')]
-        fig.legend(handles=handles,ncol=3,loc='outside upper center',fontsize=9,frameon=False)
-        save(fig,out,'linear_coefficients')
     with zipfile.ZipFile(favorita) as z:
         aa=[arrays(z,m+'_evaluation.npz') for m in ('GSE-DisARM','Linear-SGL')]
         metrics=rows(z,'evaluation_metrics.csv')

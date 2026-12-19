@@ -7,7 +7,7 @@
   "order": 7,
   "hidden": 8,
   "layers": 1,
-  "epochs": 5000,
+  "epochs": 3000,
   "check_every": 100,
   "early_check_until": 200,
   "early_check_every": 20,

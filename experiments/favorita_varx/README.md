@@ -15,13 +15,13 @@ GSE-VARX and linear VARX with sparse-group lasso use identical inputs and target
 
 ## Remote execution
 
-Put `favorita_varx_remote.zip` in `/data/zemi/kurita/GSE-VAR`, then:
+Run `python -m experiments.favorita_varx.bundle` locally. Put the resulting `results/_bundles/favorita_varx/favorita_varx_remote.zip` in `~/GSE-VAR`, then:
 
 ```bash
-cd /data/zemi/kurita/GSE-VAR
+cd ~/GSE-VAR
 python -m zipfile -e favorita_varx_remote.zip favorita_varx_remote
 cd favorita_varx_remote
-PYTHON=/data/zemi/kurita/GSE-VAR/.venv/bin/python bash run_tmux.sh --devices cuda:0 cuda:2
+PYTHON="$PWD/../.venv/bin/python" bash run_tmux.sh --devices cuda:0 cuda:2
 ```
 
 Use the absolute Python path of your working environment if it differs. The bundle includes source and frozen data; editable installation and package upgrades are unnecessary. Required packages are numpy, torch, scipy and pandas. Environment and selected CUDA devices are checked before the tmux session starts.
@@ -39,14 +39,14 @@ If that session already exists, attach to it; the launcher does not terminate or
 CPU smoke check, using the identical data dates but four short candidate fits:
 
 ```bash
-PYTHON=/data/zemi/kurita/GSE-VAR/.venv/bin/python GSE_TMUX_SESSION=favorita-varx-smoke bash run_tmux.sh --mode smoke --devices cpu
+PYTHON="$PWD/../.venv/bin/python" GSE_TMUX_SESSION=favorita-varx-smoke bash run_tmux.sh --mode smoke --devices cpu
 ```
 
 Rerun the same command after an interrupted process has exited. Completed candidates are checksum-verified and reused. Neural candidates resume from their last saved checkpoint, including Adam moments and the DisARM generator state; at most the epochs since the last checkpoint are repeated. Resume requires the same PyTorch version and device type. A `RUNNING.lock` records the parent host/PID; remove a stale lock only after verifying that process has ended.
 
 ## Outputs
 
-`results/15_FavoritaVARX/full_<signature>/` contains:
+`results/favorita_varx/full_<signature>/` contains:
 
 - `comparison_metrics.csv`: matched test MSE/RMSE and separate endogenous/external selection counts.
 - Per method: `selection.json`, `target_metrics.csv`, `lag_routes.csv`, and `evaluation.npz` with test predictions, coefficients, Jacobians, masks, dates and source/lag identities.

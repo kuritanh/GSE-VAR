@@ -45,7 +45,7 @@ def main():
     parser.add_argument('--project', type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
-    print(build(args.project, args.output or args.project/'favorita_varx_remote.zip'))
+    print(build(args.project, args.output or args.project/'results/_bundles/favorita_varx/favorita_varx_remote.zip'))
 
 
 if __name__ == '__main__':

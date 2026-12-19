@@ -69,7 +69,7 @@ def parser():
     p.add_argument('--project', type=Path, default=Path(__file__).resolve().parents[2])
     p.add_argument('--data', type=Path, default=Path(__file__).resolve().parents[2]/'data/favorita/cmlp_inputs.npz')
     p.add_argument('--device', default=os.environ.get('GSE_DEVICE', 'cuda:0'))
-    p.add_argument('--epochs', type=int, default=5000)
+    p.add_argument('--epochs', type=int, default=10000)
     p.add_argument('--hidden', type=int, default=100)
     p.add_argument('--lambdas', type=float, nargs='+', default=[0, .001, .003, .01, .03, .1, .3, .5, 1, 10])
     p.add_argument('--lrs', type=float, nargs='+', default=[.01, .003])
@@ -78,6 +78,10 @@ def parser():
     p.add_argument('--seed', type=int, default=42)
     p.add_argument('--check-data', action='store_true')
     p.add_argument('--smoke', action='store_true')
+    p.add_argument('--candidate-ids', type=int, nargs='+', help=argparse.SUPPRESS)
+    p.add_argument('--search-only', action='store_true', help=argparse.SUPPRESS)
+    p.add_argument('--prepare-only', action='store_true', help=argparse.SUPPRESS)
+    p.add_argument('--finalize', action='store_true', help=argparse.SUPPRESS)
     return p
 
 
@@ -85,8 +89,8 @@ def main(argv=None):
     args = parser().parse_args(argv)
     if args.smoke:
         args.epochs, args.hidden, args.lambdas, args.lrs, args.check_every = 3, 4, [0., .1], [.01], 1
-    if not (1 <= args.epochs <= 5000 and args.hidden > 0 and args.check_every > 0):
-        raise ValueError('epochs must be 1..5000; hidden and check-every must be positive.')
+    if not (args.epochs >= 1 and args.hidden > 0 and args.check_every > 0):
+        raise ValueError('epochs, hidden and check-every must be positive.')
     if min(args.lambdas) < 0 or min(args.lrs) <= 0 or args.ridge < 0:
         raise ValueError('Invalid lambda, learning rate, or ridge penalty.')
     args.project = args.project.resolve(); args.data = args.data.resolve()
@@ -136,14 +140,19 @@ def main(argv=None):
                 regularizer='hierarchical_group_lasso', optimizer='ista', data_sha256=data_sha,
                 cmlp_source_sha256=source_sha, criterion='minimum validation MSE', smoke=args.smoke)
     ident = hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()[:16]
-    out = args.project/'results/11_Favorita_cMLP'/('smoke_' if args.smoke else 'full_')
+    out = args.project/'results/favorita/cmlp'/('smoke_' if args.smoke else 'full_')
     out = out.with_name(out.name+ident); out.mkdir(parents=True, exist_ok=True)
-    write_json(out/'manifest.json', dict(config=spec, data=metadata, device=args.device,
-               environment=dict(python=sys.version, numpy=np.__version__, torch=torch.__version__,
-                                cuda=torch.version.cuda, gpu=torch.cuda.get_device_name(args.device) if args.device.startswith('cuda') else None)))
-    (out/'source_cmlp.py').write_bytes(model_source.read_bytes())
-    (out/'run_favorita_cmlp.py').write_bytes(Path(__file__).read_bytes())
+    if args.candidate_ids is None and not args.finalize:
+        write_json(out/'manifest.json', dict(config=spec, data=metadata, device=args.device,
+                   environment=dict(python=sys.version, numpy=np.__version__, torch=torch.__version__,
+                                    cuda=torch.version.cuda, gpu=torch.cuda.get_device_name(args.device) if args.device.startswith('cuda') else None)))
+        (out/'source_cmlp.py').write_bytes(model_source.read_bytes())
+        (out/'run_favorita_cmlp.py').write_bytes(Path(__file__).read_bytes())
+    elif json.loads((out/'manifest.json').read_text(encoding='utf-8'))['config'] != spec:
+        raise ValueError('Parallel worker configuration differs from the prepared search.')
     print('OUTPUT', out, flush=True)
+    if args.prepare_only:
+        return out
     tensors = {name: (torch.as_tensor(v['x'], device=args.device), torch.as_tensor(v['y'], device=args.device)) for name, v in cases.items() if name != 'test'}
     def restore(model, arrays, prefix):
         model.load_state_dict({key[len(prefix):]: torch.as_tensor(value, device=args.device)
@@ -156,6 +165,8 @@ def main(argv=None):
     candidates = []
     history_fields = ['epoch', 'training_mse', 'validation_mse', 'edges', 'lag_routes']
     for number, (lr, lam) in enumerate(itertools.product(args.lrs, args.lambdas)):
+        if args.candidate_ids is not None and number not in args.candidate_ids:
+            continue
         folder = out/'candidates'/f'{number:02d}'; folder.mkdir(parents=True, exist_ok=True)
         path = folder/'checkpoint.npz'
         torch.manual_seed(args.seed)
@@ -167,7 +178,9 @@ def main(argv=None):
             history = [dict(zip(history_fields, row.tolist())) for row in saved['history']]
             best_state = {key: value for key, value in saved.items() if key.startswith('best_state__')}
             print(f'RESUME candidate={number} epoch={epoch}', flush=True)
-        for stop in checkpoints(args.epochs, args.check_every):
+        if args.finalize and epoch != args.epochs:
+            raise RuntimeError(f'Candidate {number} is incomplete: {epoch}/{args.epochs} epochs.')
+        for stop in ([] if args.finalize else checkpoints(args.epochs, args.check_every)):
             if stop <= epoch: continue
             cfg = CMLPTrainingConfig(order=k, hidden_layer_size=args.hidden, num_hidden_layers=1,
                       max_epochs=stop-epoch, batch_size=len(cases['train']['y']), learning_rate=lr,
@@ -197,7 +210,11 @@ def main(argv=None):
         selected_row = next(r for r in history if int(r['epoch']) == best_epoch)
         candidates.append(dict(candidate=number, lambda_ngc=lam, learning_rate=lr, best_epoch=best_epoch,
                                validation_mse=best_mse, edges=int(selected_row['edges']), lag_routes=int(selected_row['lag_routes'])))
-        write_csv(out/'validation_candidates.csv', candidates)
+        write_json(folder/'selection.json', candidates[-1])
+        if args.candidate_ids is None:
+            write_csv(out/'validation_candidates.csv', candidates)
+    if args.search_only:
+        return out
     # All candidates and checkpoint choices are fixed before evaluating test predictions.
     chosen = select(candidates)
     saved = read_npz(out/'candidates'/f'{chosen["candidate"]:02d}'/'checkpoint.npz')

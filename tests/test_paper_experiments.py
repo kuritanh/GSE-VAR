@@ -44,14 +44,13 @@ def test_bh_and_linear_ols_have_expected_orientation():
 
 
 def test_synthetic_conditions_share_trajectory_but_not_normalization(tmp_path):
-    config=default_config('linear_var','smoke','cpu');config['output_root']=str(tmp_path)
-    item=SyntheticExperiment(ROOT,'linear_var',config)
+    config=default_config('lorenz96','smoke','cpu');config['output_root']=str(tmp_path)
+    item=SyntheticExperiment(ROOT,'lorenz96',config)
     a,b=item.case(48,42),item.case(64,42)
     np.testing.assert_array_equal(a['raw'],b['raw'])
     np.testing.assert_allclose(a['mean'],a['raw'][:48].mean(0))
     assert not np.array_equal(a['scale'],b['scale'])
     assert not set(config['pilot_seeds']) & set(config['main_seeds'])
-    np.testing.assert_array_equal(np.sign(a['true_standardized']),a['truth_signed'])
 
 
 @pytest.mark.parametrize('method',['GSE-VAR'])
@@ -93,13 +92,7 @@ def test_object_arrays_are_never_serialized(tmp_path):
 
 
 
-def test_full_linear_settings_describe_the_actual_fixed_author_generator():
-    config=default_config('linear_var')
-    assert config['noise_sd']==.4 and config['p']==4 and config['order']==1
-    assert config['lengths']==[250,500] and config['epochs']==10000
-    assert config['main_seeds']==list(range(42,52))
-
-@pytest.mark.parametrize('kind',['lorenz96','linear_var','favorita'])
+@pytest.mark.parametrize('kind',['lorenz96','favorita'])
 def test_notebook_sources_match_canonical_entry_points_and_have_no_outputs(kind):
     nb=json.loads((ROOT/'experiments'/kind/'experiment.ipynb').read_text(encoding='utf-8'))
     for cell in nb['cells']:

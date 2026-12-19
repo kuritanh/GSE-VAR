@@ -16,7 +16,7 @@ CHECKPOINT_FIELDS = ('epoch', 'mse', 'se', 'edges', 'lag_routes', 'training_mse'
 def study_root(project, config, manifest):
     settings = {k: v for k, v in config.items() if k != 'devices'}
     study = identity(dict(config=settings, data=manifest))[:16]
-    return Path(project) / 'results' / '11_Favorita' / study
+    return Path(project) / 'results' / 'favorita' / 'base' / study
 
 
 def validation_metrics(predictions, observed, gate, blocks):

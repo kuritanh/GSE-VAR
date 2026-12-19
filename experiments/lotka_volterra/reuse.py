@@ -72,12 +72,11 @@ def resolve_source(requested, destination, config, inputs, spec, sources, includ
     if (requested/'manifest.json').is_file():
         candidates = [requested]
     else:
-        root = requested/'results/14_LotkaVolterra'
-        if not root.is_dir():
-            root = requested
-        candidates = [p.parent for p in root.glob(f"{config['mode']}_*/manifest.json")]
-        candidates.extend(p.parent for p in requested.glob(
-            f"*/results/14_LotkaVolterra/{config['mode']}_*/manifest.json"))
+        # Accept both current result trees and earlier remote exports.
+        prefixes = ('', 'results/lotka_volterra/', 'results/14_LotkaVolterra/',
+                    '*/results/lotka_volterra/', '*/results/14_LotkaVolterra/')
+        candidates = [p.parent for prefix in prefixes
+                      for p in requested.glob(f"{prefix}{config['mode']}_*/manifest.json")]
     valid, errors = [], []
     for path in candidates:
         if path == destination:

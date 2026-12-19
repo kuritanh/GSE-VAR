@@ -53,7 +53,7 @@ def run(project, config):
         write_csv(experiment.run.path/'main_metrics.csv',records)
         write_json(experiment.run.path/'evaluation_protocol.json',dict(
             self_edges=False,selection='independent pilot mean F1',
-            path='fixed selected width; regularization sweep for GSE-VAR and NGC',
+            path='regularization sweep with fixed hidden-unit counts for GSE-VAR and NGC',
             integration='trapezoidal over observed points; missing endpoints are not extrapolated',
             baselines='coefficient-strength or negative F-test p-value thresholds'))
     return experiment.run.path
