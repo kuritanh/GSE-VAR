@@ -239,7 +239,7 @@ def summarize(study, arrays, cases, config):
         for key in ('test_mse', 'test_rmse_standardized', 'nonself_edges', 'nonself_lag_routes'):
             values = [row[key] for row in method_rows]
             aggregate[key + '_mean'] = float(np.mean(values))
-            aggregate[key + '_sd'] = float(np.std(values, ddof=1))
+            aggregate[key + '_sd'] = float(np.std(values, ddof=0))
         summary.append(aggregate)
     baseline = dict(method='Linear-SGL', result_type='frozen_publication_reference', n_seeds=1)
     reference = {**prediction_metrics(arrays['linear__predictions'], cases['test']['y']),
@@ -252,7 +252,7 @@ def summarize(study, arrays, cases, config):
     write_csv(study / 'target_metrics.csv', targets)
     write_csv(study / 'summary.csv', summary)
     save_json(study / 'completed.json', dict(fits=len(rows), summary=summary,
-                                            standard_deviation_ddof=1, selection_on_test=False))
+                                            standard_deviation_ddof=0, selection_on_test=False))
     for row in summary:
         if row['n_seeds'] > 1:
             print(f'{row["method"]}: Test MSE={row["test_mse_mean"]:.7f} +/- {row["test_mse_sd"]:.7f}; '

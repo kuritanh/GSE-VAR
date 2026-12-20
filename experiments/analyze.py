@@ -4,6 +4,11 @@ import argparse
 import pandas as pd
 
 
+def std(values):
+    """Report dispersion across observed replicates using divisor n."""
+    return values.std(ddof=0)
+
+
 def summarize(path):
     path=Path(path)
     source=path/'main_metrics.csv'
@@ -13,7 +18,7 @@ def summarize(path):
         raise ValueError('Resolve incomplete evaluations before aggregation.')
     fields=[k for k in ['auprc','auroc','f1','ba_pos','ba_neg','mean_sign_ba','test_mse','test_mae','nonself_edges'] if k in frame]
     keys=['T','method'] if 'T' in frame else ['method']
-    result=frame.groupby(keys,sort=False)[fields].agg(['count','mean','std'])
+    result=frame.groupby(keys,sort=False)[fields].agg(['count','mean',std])
     result.to_csv(path/'summary.csv')
     return result
 

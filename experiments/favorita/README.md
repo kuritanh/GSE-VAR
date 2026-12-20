@@ -1,5 +1,42 @@
 # Favorita category-level sales
 
+## GVAR prediction benchmark
+
+Build the private archive with `python -m experiments.favorita.gvar_bundle` from the project root.
+The builder extracts standardized sales and split indices from the fixed five-seed input data.
+If needed, it first prepares those inputs from the base and cMLP archives described below.
+Copy `results/_bundles/favorita/favorita_gvar_remote.zip` to the remote working directory.
+With Python 3.10+, PyTorch, NumPy, pandas, SciPy and tmux available, run:
+
+```bash
+python -m zipfile -e favorita_gvar_remote.zip favorita_gvar_remote
+cd favorita_gvar_remote
+PYTHON="$(command -v python)" bash run_tmux.sh --devices cuda:0 cuda:2
+```
+
+Specify the available GPUs, or use `--devices cuda:0` for one GPU. The tmux session is
+`favorita-gvar`. Detach with Ctrl+B followed by D. Reconnect with `tmux attach -t favorita-gvar`.
+For a short CPU check, run `python -m experiments.favorita.gvar --mode smoke --devices cpu`.
+Run the full command again after interruption to reuse completed fits. Interrupted fits restart.
+
+The forward GVAR model predicts 12 categories from seven lags using two ReLU hidden layers
+of 50 units per lag. Adam takes one full-batch step per epoch for 3,000 epochs (228 examples).
+With seed 42, the search crosses learning rates [0.0001, 0.001], coefficient penalties
+[0, 0.01, 0.1, 1, 3] and smoothness weights [0, 0.01, 0.025]. The lag-wise L1 and L2
+norms have equal weights. The unsquared L2 smoothness penalty compares coefficients
+only on consecutive training dates. Validation MSE on 61 dates determines the setting
+and checkpoint. Validation runs at epoch 1, every 20 epochs through 200, and every 100 thereafter.
+Ties favor earlier checkpoints, then the lower candidate index.
+
+The selected setting is fitted with seeds 43–47. Each run restores its own best validation
+checkpoint before forecasting 107 test dates. The benchmark reports predictive performance
+only. The summary gives mean test MSE and population standard deviation (ddof = 0).
+
+Results appear under `results/favorita/gvar/full_<ID>/` with a matching ZIP alongside it.
+Inspect `search_*.log` and `evaluation_*.log` for progress. The ZIP includes
+`validation_candidates.csv`, `selection.json`, `per_seed_metrics.csv`, `target_metrics.csv`,
+`summary.csv`, fitted weights, validation histories and test predictions. Keep both ZIPs private.
+
 ## Data and model selection
 
 Place the official Store Sales files `train.csv` and `stores.csv` in `data/favorita/raw/`. The smallest eligible store ID is 1 (Quito). Each of the 12 categories must have complete observations on the training dates, positive variance and positive sales on at least 80% of those dates.
@@ -141,7 +178,7 @@ Reissuing the same evaluation command reuses completed, checksum-verified seeds.
 
 Results are written to `results/favorita/seeds/full_<identifier>/` within the extracted folder and packaged as the adjacent `full_<identifier>.zip` after all ten fits complete.
 
-- `summary.csv` reports test MSE and Mean Edge Count as mean and sample standard deviation over five seeds.
+- `summary.csv` reports test MSE and Mean Edge Count as mean and population standard deviation over five seeds.
 - `per_seed_metrics.csv` contains each seed's MSE, standardized RMSE, selected epoch, validation MSE, selected edge count, and selected route count.
 - `target_metrics.csv` contains test MSE by category and seed.
 - `jobs/<method>/seed_<seed>/evaluation.npz` contains validation-best weights, validation and test predictions, observed values, graph, lag support, and category-level MSE.
@@ -149,7 +186,7 @@ Results are written to `results/favorita/seeds/full_<identifier>/` within the ex
 - `worker_*.log` and each job's `progress.json` or `history.json` record progress.
 - `manifest.json`, `source_snapshot.json`, and `input_metadata.json` identify the settings, software, source code, and data. `worker_assignment.json` records physical GPUs and their assigned tasks.
 
-Edge counts exclude self-edges and count each target-source pair once if any lag is selected. Lag-specific routes are reported separately. Standard deviations use `ddof=1`. The deterministic linear reference is labeled separately with one evaluation and no estimated standard deviation.
+Edge counts exclude self-edges and count each target-source pair once if any lag is selected. Lag-specific routes are reported separately. Standard deviations use `ddof=0`. The deterministic linear reference is labeled separately with one evaluation and no estimated standard deviation.
 
 The reported dispersion measures training randomness conditional on this store, data split, and selected configuration. It does not measure uncertainty across stores or sampling periods. Comparisons use all five seeds without selecting the best test result.
 

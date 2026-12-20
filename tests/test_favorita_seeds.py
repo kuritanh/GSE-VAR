@@ -87,7 +87,8 @@ def test_each_model_trains_to_cap_and_saves_validation_best(tmp_path, monkeypatc
     summary = seeds.summarize(tmp_path, arrays, cases, config)
     assert summary[-1]['result_type'] == 'frozen_publication_reference'
     assert summary[-1]['n_seeds'] == 1 and summary[-1]['test_mse_sd'] is None
-    assert summary[0]['test_mse_sd'] == pytest.approx(np.std([r['test_mse'] for r in rows[:2]], ddof=1))
+    assert summary[0]['test_mse_sd'] == pytest.approx(abs(rows[0]['test_mse'] - rows[1]['test_mse']) / 2)
+    assert json.loads((tmp_path / 'completed.json').read_text())['standard_deviation_ddof'] == 0
     assert summary[0]['nonself_edges_mean'] == pytest.approx(np.mean([r['nonself_edges'] for r in rows[:2]]))
     assert (tmp_path / 'target_metrics.csv').exists()
     assert tmp_path.with_suffix('.zip').exists()
